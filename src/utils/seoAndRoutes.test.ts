@@ -6,6 +6,7 @@ import {
   buildSitemapXml,
   getRoutePath,
   injectHeadSeoMeta,
+  parseInviteParamsFromSearch,
   parseRouteFromLocation,
   resolveSiteOrigin,
   rewriteUrlToPublicOrigin,
@@ -116,4 +117,22 @@ test('injectHeadSeoMeta sets route title, canonical, noindex on private pages, a
     pathname: '/portfolio',
   });
   assert.ok(priv.includes('<meta name="robots" content="noindex, nofollow" />'));
+});
+
+test('parseInviteParamsFromSearch extracts valid invite codes and rejects malformed values', () => {
+  assert.deepEqual(
+    parseInviteParamsFromSearch('?invite=db_a1b2c3d4e5f6&conf=conf-123'),
+    { code: 'db_a1b2c3d4e5f6', conferenceId: 'conf-123' }
+  );
+  assert.deepEqual(
+    parseInviteParamsFromSearch('?invite=db_a1b2c3d4e5f6'),
+    { code: 'db_a1b2c3d4e5f6', conferenceId: undefined }
+  );
+  assert.equal(parseInviteParamsFromSearch(''), null);
+  assert.equal(parseInviteParamsFromSearch('?invite=bad'), null);
+  assert.equal(parseInviteParamsFromSearch('?invite=db_ok$bad'), null);
+  assert.deepEqual(
+    parseInviteParamsFromSearch('?invite=db_a1b2c3d4e5f6&conf=bad/id'),
+    { code: 'db_a1b2c3d4e5f6', conferenceId: undefined }
+  );
 });

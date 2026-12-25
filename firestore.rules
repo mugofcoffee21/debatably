@@ -70,7 +70,7 @@ service cloud.firestore {
           'ownerUid', 'memberUids', 'name', 'role', 'committeeName', 'countryOrPerson',
           'delegateName', 'ocPosition', 'ocTeam', 'countries', 'notes',
           'accentColor', 'density', 'displayName', 'motto', 'conferenceDate',
-          'createdAt', 'updatedAt'
+          'lastInviteCode', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerUid)
         && data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 20
@@ -89,6 +89,7 @@ service cloud.firestore {
         && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100))
         && (!('motto' in data) || (data.motto is string && data.motto.size() <= 160))
         && (!('conferenceDate' in data) || (data.conferenceDate is string && data.conferenceDate.size() <= 40))
+        && (!('lastInviteCode' in data) || (data.lastInviteCode is string && data.lastInviteCode.size() >= 6 && data.lastInviteCode.size() <= 64 && data.lastInviteCode.matches('^[a-zA-Z0-9_\\-]+$')))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -223,14 +224,13 @@ service cloud.firestore {
       return data.keys().hasAll(['senderUid', 'senderName', 'recipientEmail', 'inviteType', 'inviteCode', 'status', 'createdAt'])
         && data.keys().hasOnly(['senderUid', 'senderName', 'recipientEmail', 'inviteType', 'conferenceId', 'conferenceName', 'roleOffered', 'inviteCode', 'status', 'createdAt'])
         && isValidId(data.senderUid)
-        && data.senderUid == request.auth.uid
         && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100
         && data.recipientEmail is string && data.recipientEmail.size() >= 3 && data.recipientEmail.size() <= 200
         && data.inviteType in ['platform', 'conference']
         && (!('conferenceId' in data) || (data.conferenceId is string && data.conferenceId.size() <= 128))
         && (!('conferenceName' in data) || (data.conferenceName is string && data.conferenceName.size() <= 120))
         && (!('roleOffered' in data) || (data.roleOffered is string && data.roleOffered.size() <= 40))
-        && data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 64
+        && data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 64 && data.inviteCode.matches('^[a-zA-Z0-9_\\-]+$')
         && data.status in ['sent', 'accepted']
         && data.createdAt is timestamp;
     }
@@ -356,15 +356,39 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isValidId(conferenceId) && isSignedIn()
         && isValidConference(incoming())
-        && (isAdmin() || existing().ownerUid == request.auth.uid || request.auth.uid in existing().memberUids)
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'memberUids', 'name', 'committeeName', 'countryOrPerson', 'delegateName',
-          'ocPosition', 'ocTeam', 'countries', 'notes', 'accentColor', 'density',
-          'displayName', 'motto', 'conferenceDate', 'updatedAt'
-        ]);
+        && (
+          // Action 1: Existing member or admin updates workspace settings
+          (
+            (isAdmin() || existing().ownerUid == request.auth.uid || request.auth.uid in existing().memberUids)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'memberUids', 'name', 'committeeName', 'countryOrPerson', 'delegateName',
+              'ocPosition', 'ocTeam', 'countries', 'notes', 'accentColor', 'density',
+              'displayName', 'motto', 'conferenceDate', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 2: Invited user joins via a verified shareable invite link
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'lastInviteCode', 'updatedAt'])
+            && !(request.auth.uid in existing().memberUids)
+            && request.auth.uid in incoming().memberUids
+            && incoming().memberUids.size() == existing().memberUids.size() + 1
+            && incoming().memberUids.hasAll(existing().memberUids)
+            && 'lastInviteCode' in incoming()
+            && isValidId(incoming().lastInviteCode)
+            && exists(/databases/$(database)/documents/invitations/$(incoming().lastInviteCode))
+            && get(/databases/$(database)/documents/invitations/$(incoming().lastInviteCode)).data.inviteType == 'conference'
+            && get(/databases/$(database)/documents/invitations/$(incoming().lastInviteCode)).data.conferenceId == conferenceId
+            && get(/databases/$(database)/documents/invitations/$(incoming().lastInviteCode)).data.recipientEmail == 'Shareable link'
+            && (
+              get(/databases/$(database)/documents/invitations/$(incoming().lastInviteCode)).data.senderUid == existing().ownerUid
+              || get(/databases/$(database)/documents/invitations/$(incoming().lastInviteCode)).data.senderUid in existing().memberUids
+            )
+          )
+        );
       allow delete: if isValidId(conferenceId) && (isOwner(existing().ownerUid) || isAdmin());
 
       match /messages/{messageId} {
@@ -504,12 +528,46 @@ service cloud.firestore {
     }
 
     match /invitations/{inviteId} {
-      allow get: if isValidId(inviteId) && (isOwner(existing().senderUid) || isAdmin());
+      allow get: if isValidId(inviteId) && (
+        isOwner(existing().senderUid)
+        || isAdmin()
+        || (isSignedIn() && existing().recipientEmail == 'Shareable link' && existing().inviteCode == inviteId)
+      );
       allow list: if isAdmin() || (isSignedIn() && resource.data.senderUid == request.auth.uid);
       allow create: if isValidId(inviteId) && isSignedIn()
         && isValidInvitation(incoming())
-        && incoming().createdAt == request.time;
-      allow update, delete: if isValidId(inviteId) && (isOwner(existing().senderUid) || isAdmin());
+        && incoming().senderUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (incoming().recipientEmail != 'Shareable link' || incoming().inviteCode == inviteId)
+        && (
+          incoming().inviteType != 'conference'
+          || (
+            'conferenceId' in incoming()
+            && isValidId(incoming().conferenceId)
+            && exists(/databases/$(database)/documents/conferences/$(incoming().conferenceId))
+            && (
+              isAdmin()
+              || get(/databases/$(database)/documents/conferences/$(incoming().conferenceId)).data.ownerUid == request.auth.uid
+              || request.auth.uid in get(/databases/$(database)/documents/conferences/$(incoming().conferenceId)).data.memberUids
+            )
+          )
+        );
+      allow update: if isValidId(inviteId) && isSignedIn()
+        && isValidInvitation(incoming())
+        && incoming().senderUid == existing().senderUid
+        && incoming().inviteCode == existing().inviteCode
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isOwner(existing().senderUid) || isAdmin())
+          || (
+            existing().recipientEmail == 'Shareable link'
+            && existing().inviteCode == inviteId
+            && existing().status == 'sent'
+            && incoming().status == 'accepted'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+          )
+        );
+      allow delete: if isValidId(inviteId) && (isOwner(existing().senderUid) || isAdmin());
     }
 
     match /feedback/{feedbackId} {

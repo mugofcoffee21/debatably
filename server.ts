@@ -291,7 +291,7 @@ function getSafeBackendConfigSummary() {
   const emailCfg = getEmailDeliveryConfig();
   return {
     nodeEnv: process.env.NODE_ENV || 'development',
-    port: Number(process.env.PORT) || 3000,
+    port: 3000,
     hasGeminiKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
     hasAnthropicKey: Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
     hasAppUrl: Boolean(process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'),
@@ -1371,8 +1371,12 @@ process.on('uncaughtException', (err) => {
 });
 
 async function startServer() {
-  const port = Number(process.env.PORT) || 3000;
-  const isProd = process.env.NODE_ENV === 'production';
+  const port = 3000;
+  const distPath = path.resolve(__dirname, 'dist');
+  const distIndexPath = path.join(distPath, 'index.html');
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.NODE_ENV !== 'development' && fs.existsSync(distIndexPath));
   const disableHmr = process.env.DISABLE_HMR === 'true';
   const httpServer = http.createServer(app);
   let closeVite: (() => Promise<void>) | null = null;
@@ -1449,8 +1453,6 @@ async function startServer() {
 
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    const distIndexPath = path.join(distPath, 'index.html');
     if (fs.existsSync(distPath)) {
       const rawDistHtml = fs.existsSync(distIndexPath)
         ? fs.readFileSync(distIndexPath, 'utf8')
@@ -1473,6 +1475,11 @@ async function startServer() {
       });
     }
   }
+
+  httpServer.on('error', (err) => {
+    logServerError('server.listen', err, { port });
+    process.exit(1);
+  });
 
   const server = httpServer.listen(port, '0.0.0.0', () => {
     console.log(`Debatably server running on http://0.0.0.0:${port}`);

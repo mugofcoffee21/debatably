@@ -36,6 +36,7 @@
         "displayName": { "type": "string", "maxLength": 100 },
         "motto": { "type": "string", "maxLength": 160 },
         "conferenceDate": { "type": "string", "maxLength": 40 },
+        "lastInviteCode": { "type": "string", "minLength": 6, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

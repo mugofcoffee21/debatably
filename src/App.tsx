@@ -36,6 +36,7 @@ import { CommunityView } from './components/CommunityView';
 import { DirectoryView } from './components/DirectoryView';
 import { ForumView } from './components/ForumView';
 import { InviteView } from './components/InviteView';
+import { InviteAcceptModal } from './components/InviteAcceptModal';
 import { FeedbackView } from './components/FeedbackView';
 import { LegalView, type LegalTab } from './components/LegalView';
 import { PortfolioView } from './components/PortfolioView';
@@ -55,9 +56,38 @@ import type { ConferenceBackupRecord } from './utils/securityAndBackup';
 import {
   DEFAULT_SITE_ORIGIN,
   getRoutePath,
+  parseInviteParamsFromSearch,
   parseRouteFromLocation,
   ROUTE_SEO_MAP,
+  type PendingInviteParams,
 } from './utils/seoAndRoutes';
+
+const PENDING_INVITE_STORAGE_KEY = 'debatably_pending_invite';
+
+function readInitialPendingInvite(): PendingInviteParams | null {
+  try {
+    const fromUrl = parseInviteParamsFromSearch(window.location.search);
+    if (fromUrl) {
+      window.sessionStorage.setItem(PENDING_INVITE_STORAGE_KEY, JSON.stringify(fromUrl));
+      return fromUrl;
+    }
+    const raw = window.sessionStorage.getItem(PENDING_INVITE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { code?: unknown; conferenceId?: unknown };
+    if (typeof parsed.code === 'string' && /^[a-zA-Z0-9_-]{6,64}$/.test(parsed.code)) {
+      return {
+        code: parsed.code,
+        conferenceId:
+          typeof parsed.conferenceId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(parsed.conferenceId)
+            ? parsed.conferenceId
+            : undefined,
+      };
+    }
+  } catch {
+    // Ignore storage/parse errors
+  }
+  return null;
+}
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -154,6 +184,7 @@ function DebatablyShell() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'signup'>('signup');
   const [inviteConfId, setInviteConfId] = useState<string | null>(null);
+  const [pendingInvite, setPendingInvite] = useState<PendingInviteParams | null>(readInitialPendingInvite);
   const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
   const [legalInitialTab, setLegalInitialTab] = useState<LegalTab>('terms');
   const [cookieSettingsOpen, setCookieSettingsOpen] = useState(false);
@@ -184,6 +215,33 @@ function DebatablyShell() {
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
+
+  // Clear ?invite= / ?conf= from the address bar once captured
+  useEffect(() => {
+    if (!pendingInvite) return;
+    try {
+      window.sessionStorage.setItem(PENDING_INVITE_STORAGE_KEY, JSON.stringify(pendingInvite));
+    } catch {
+      // Ignore storage errors
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('invite') || params.has('conf')) {
+      params.delete('invite');
+      params.delete('conf');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, [pendingInvite]);
+
+  const clearPendingInvite = () => {
+    setPendingInvite(null);
+    try {
+      window.sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   // Keep document title, canonical URL, OpenGraph, and robots tag synced per route
   useEffect(() => {
@@ -743,6 +801,7 @@ function DebatablyShell() {
             conferences={conferences}
             preselectedConferenceId={inviteConfId}
             onRequireAuth={() => openAuth('login')}
+            onPreviewInvite={(code, confId) => setPendingInvite({ code, conferenceId: confId })}
             onReturnHome={() => navigateTo('home')}
           />
         )}
@@ -815,6 +874,24 @@ function DebatablyShell() {
         onRequireAuth={() => openAuth('login')}
       />
 
+      <InviteAcceptModal
+        pendingInvite={pendingInvite}
+        userUid={user?.uid ?? null}
+        authReady={authReady}
+        joinedConferenceIds={conferences.map((c) => c.id)}
+        onClose={clearPendingInvite}
+        onRequireAuth={(mode) => openAuth(mode)}
+        onJoinedConference={(confId) => {
+          clearPendingInvite();
+          setActiveConferenceId(confId);
+          navigateTo('workspace');
+        }}
+        onAcceptedPlatform={() => {
+          clearPendingInvite();
+          navigateTo('workspace');
+        }}
+      />
+
       <AuthModal
         isOpen={authModalOpen}
         initialMode={authModalMode}
@@ -822,7 +899,7 @@ function DebatablyShell() {
         onOpenLegal={() => openLegalTab('terms')}
         onSuccess={() => {
           setAuthModalOpen(false);
-          if (route === 'home') {
+          if (route === 'home' && !pendingInvite) {
             navigateTo('workspace');
           }
         }}

@@ -237,6 +237,24 @@ export function buildPublicInviteUrl(
   return `${base}/?invite=${code}`;
 }
 
+export interface PendingInviteParams {
+  code: string;
+  conferenceId?: string;
+}
+
+const INVITE_ID_REGEX = /^[a-zA-Z0-9_-]{6,64}$/;
+const CONF_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export function parseInviteParamsFromSearch(search: string): PendingInviteParams | null {
+  if (!search) return null;
+  const params = new URLSearchParams(search);
+  const rawCode = (params.get('invite') || '').trim();
+  if (!rawCode || !INVITE_ID_REGEX.test(rawCode)) return null;
+  const rawConf = (params.get('conf') || '').trim();
+  const conferenceId = rawConf && CONF_ID_REGEX.test(rawConf) ? rawConf : undefined;
+  return { code: rawCode, conferenceId };
+}
+
 export function rewriteUrlToPublicOrigin(rawUrl: string, origin?: string | null): string {
   const base = sanitizeSiteOrigin(origin) || DEFAULT_SITE_ORIGIN;
   try {
