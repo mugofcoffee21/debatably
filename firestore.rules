@@ -1,0 +1,475 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isConferenceMember(conferenceId) {
+      let conf = get(/databases/$(database)/documents/conferences/$(conferenceId)).data;
+      return isSignedIn() && (conf.ownerUid == request.auth.uid || request.auth.uid in conf.memberUids);
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'conferencesAttended', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'motto', 'conferencesAttended', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('motto' in data) || (data.motto is string && data.motto.size() <= 160))
+        && data.conferencesAttended is int && data.conferencesAttended >= 0 && data.conferencesAttended <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConference(data) {
+      return data.keys().hasAll(['ownerUid', 'memberUids', 'name', 'role', 'accentColor', 'density', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'memberUids', 'name', 'role', 'committeeName', 'countryOrPerson',
+          'delegateName', 'ocPosition', 'ocTeam', 'countries', 'notes',
+          'accentColor', 'density', 'displayName', 'motto', 'conferenceDate',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerUid)
+        && data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 20
+        && data.memberUids[0] is string
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.role in ['delegate', 'oc', 'chair']
+        && (!('committeeName' in data) || (data.committeeName is string && data.committeeName.size() <= 120))
+        && (!('countryOrPerson' in data) || (data.countryOrPerson is string && data.countryOrPerson.size() <= 120))
+        && (!('delegateName' in data) || (data.delegateName is string && data.delegateName.size() <= 100))
+        && (!('ocPosition' in data) || (data.ocPosition is string && data.ocPosition.size() <= 100))
+        && (!('ocTeam' in data) || (data.ocTeam is string && data.ocTeam.size() <= 100))
+        && (!('countries' in data) || (data.countries is list && data.countries.size() <= 100 && (data.countries.size() == 0 || data.countries[0] is string)))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && data.accentColor is string && data.accentColor.size() >= 2 && data.accentColor.size() <= 20
+        && data.density in ['comfortable', 'compact']
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100))
+        && (!('motto' in data) || (data.motto is string && data.motto.size() <= 160))
+        && (!('conferenceDate' in data) || (data.conferenceDate is string && data.conferenceDate.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['authorUid', 'sender', 'text', 'createdAt'])
+        && data.keys().hasOnly(['authorUid', 'sender', 'text', 'docType', 'verificationSummary', 'createdAt'])
+        && isValidId(data.authorUid)
+        && data.authorUid == request.auth.uid
+        && data.sender in ['user', 'assistant']
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 20000
+        && (!('docType' in data) || (data.docType is string && data.docType.size() <= 60))
+        && (!('verificationSummary' in data) || (data.verificationSummary is string && data.verificationSummary.size() <= 200))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll(['authorUid', 'title', 'completed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorUid', 'title', 'notes', 'category', 'completed', 'createdAt', 'updatedAt'])
+        && isValidId(data.authorUid)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 60))
+        && data.completed is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFile(data) {
+      return data.keys().hasAll(['authorUid', 'fileName', 'fileType', 'sizeBytes', 'summaryText', 'createdAt'])
+        && data.keys().hasOnly(['authorUid', 'fileName', 'fileType', 'sizeBytes', 'summaryText', 'createdAt'])
+        && isValidId(data.authorUid)
+        && data.authorUid == request.auth.uid
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180
+        && data.fileType is string && data.fileType.size() >= 1 && data.fileType.size() <= 80
+        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 52428800
+        && data.summaryText is string && data.summaryText.size() <= 25000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRosterEntry(data) {
+      return data.keys().hasAll(['authorUid', 'country', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorUid', 'country', 'delegateName', 'bloc', 'status', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.authorUid)
+        && data.country is string && data.country.size() >= 1 && data.country.size() <= 120
+        && (!('delegateName' in data) || (data.delegateName is string && data.delegateName.size() <= 100))
+        && (!('bloc' in data) || (data.bloc is string && data.bloc.size() <= 80))
+        && data.status in ['Present & Voting', 'Present', 'Absent']
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommunityProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'roleFocus', 'conferencesCount', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'school', 'roleFocus', 'motto', 'bio',
+          'conferencesCount', 'awardsCount', 'portfolioUrl', 'linkedinUrl',
+          'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('school' in data) || (data.school is string && data.school.size() <= 120))
+        && data.roleFocus in ['Delegate', 'OC Member', 'Chair', 'Faculty Advisor']
+        && (!('motto' in data) || (data.motto is string && data.motto.size() <= 160))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 500))
+        && data.conferencesCount is int && data.conferencesCount >= 0 && data.conferencesCount <= 1000
+        && (!('awardsCount' in data) || (data.awardsCount is int && data.awardsCount >= 0 && data.awardsCount <= 1000))
+        && (!('portfolioUrl' in data) || (data.portfolioUrl is string && data.portfolioUrl.size() <= 300))
+        && (!('linkedinUrl' in data) || (data.linkedinUrl is string && data.linkedinUrl.size() <= 300))
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConnection(data) {
+      return data.keys().hasAll(['senderUid', 'senderName', 'targetUid', 'targetName', 'status', 'createdAt'])
+        && data.keys().hasOnly(['senderUid', 'senderName', 'targetUid', 'targetName', 'message', 'status', 'createdAt'])
+        && isValidId(data.senderUid)
+        && data.senderUid == request.auth.uid
+        && isValidId(data.targetUid)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100
+        && data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 100
+        && (!('message' in data) || (data.message is string && data.message.size() <= 1000))
+        && data.status in ['connected', 'pending']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDirectoryConference(data) {
+      return data.keys().hasAll(['submitterUid', 'name', 'locality', 'dateIso', 'committee', 'isPublic', 'createdAt'])
+        && data.keys().hasOnly(['submitterUid', 'name', 'locality', 'dateIso', 'committee', 'websiteUrl', 'description', 'isPublic', 'createdAt'])
+        && isValidId(data.submitterUid)
+        && data.submitterUid == request.auth.uid
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && data.locality is string && data.locality.size() >= 2 && data.locality.size() <= 120
+        && data.dateIso is string && data.dateIso.size() >= 4 && data.dateIso.size() <= 40
+        && data.committee is string && data.committee.size() >= 2 && data.committee.size() <= 120
+        && (!('websiteUrl' in data) || (data.websiteUrl is string && data.websiteUrl.size() <= 300))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 600))
+        && data.isPublic is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidForumPost(data) {
+      return data.keys().hasAll(['authorUid', 'authorName', 'title', 'body', 'topicTag', 'upvotes', 'commentCount', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorUid', 'authorName', 'authorRole', 'title', 'body', 'topicTag', 'upvotes', 'commentCount', 'isPublic', 'createdAt', 'updatedAt'])
+        && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && (!('authorRole' in data) || (data.authorRole is string && data.authorRole.size() <= 60))
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.body is string && data.body.size() >= 5 && data.body.size() <= 8000
+        && data.topicTag is string && data.topicTag.size() >= 2 && data.topicTag.size() <= 40
+        && data.upvotes is int && data.upvotes >= 0 && data.upvotes <= 1000000
+        && data.commentCount is int && data.commentCount >= 0 && data.commentCount <= 100000
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidForumComment(data) {
+      return data.keys().hasAll(['authorUid', 'authorName', 'body', 'createdAt'])
+        && data.keys().hasOnly(['authorUid', 'authorName', 'body', 'createdAt'])
+        && isValidId(data.authorUid)
+        && data.authorUid == request.auth.uid
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidInvitation(data) {
+      return data.keys().hasAll(['senderUid', 'senderName', 'recipientEmail', 'inviteType', 'inviteCode', 'status', 'createdAt'])
+        && data.keys().hasOnly(['senderUid', 'senderName', 'recipientEmail', 'inviteType', 'conferenceId', 'conferenceName', 'roleOffered', 'inviteCode', 'status', 'createdAt'])
+        && isValidId(data.senderUid)
+        && data.senderUid == request.auth.uid
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100
+        && data.recipientEmail is string && data.recipientEmail.size() >= 3 && data.recipientEmail.size() <= 200
+        && data.inviteType in ['platform', 'conference']
+        && (!('conferenceId' in data) || (data.conferenceId is string && data.conferenceId.size() <= 128))
+        && (!('conferenceName' in data) || (data.conferenceName is string && data.conferenceName.size() <= 120))
+        && (!('roleOffered' in data) || (data.roleOffered is string && data.roleOffered.size() <= 40))
+        && data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 64
+        && data.status in ['sent', 'accepted']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFeedbackSubmission(data) {
+      return data.keys().hasAll(['authorUid', 'authorName', 'category', 'rating', 'subject', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly(['authorUid', 'authorName', 'category', 'rating', 'pageArea', 'subject', 'message', 'status', 'createdAt'])
+        && isValidId(data.authorUid)
+        && data.authorUid == request.auth.uid
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.category in ['Bug report', 'Feature idea', 'Design & feel', 'AI quality', 'Other']
+        && data.rating is int && data.rating >= 1 && data.rating <= 5
+        && (!('pageArea' in data) || (data.pageArea is string && data.pageArea.size() <= 60))
+        && data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 120
+        && data.message is string && data.message.size() >= 10 && data.message.size() <= 2000
+        && data.status in ['received', 'reviewing', 'planned']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPortfolioEntry(data) {
+      return data.keys().hasAll(['ownerUid', 'title', 'category', 'conferenceName', 'dateIso', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'title', 'category', 'conferenceName', 'dateIso',
+          'committee', 'role', 'summary', 'externalUrl', 'leadContact',
+          'leadStatus', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.category in ['award', 'verbal_mention', 'position_paper', 'appreciation', 'link', 'lead']
+        && data.conferenceName is string && data.conferenceName.size() >= 2 && data.conferenceName.size() <= 120
+        && data.dateIso is string && data.dateIso.size() == 10 && data.dateIso.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && (!('committee' in data) || (data.committee is string && data.committee.size() <= 100))
+        && data.role in ['delegate', 'oc', 'chair', 'other']
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 1000))
+        && (!('externalUrl' in data) || (data.externalUrl is string && data.externalUrl.size() <= 300 && data.externalUrl.matches('^https?://.+')))
+        && (!('leadContact' in data) || (data.leadContact is string && data.leadContact.size() <= 160))
+        && (!('leadStatus' in data) || (data.leadStatus in ['open', 'following_up', 'connected']))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'motto', 'conferencesAttended', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    match /conferences/{conferenceId} {
+      allow get: if isValidId(conferenceId) && isSignedIn()
+        && (existing().ownerUid == request.auth.uid || request.auth.uid in existing().memberUids);
+      allow list: if isSignedIn()
+        && (resource.data.ownerUid == request.auth.uid || request.auth.uid in resource.data.memberUids);
+      allow create: if isValidId(conferenceId) && isSignedIn()
+        && isValidConference(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && request.auth.uid in incoming().memberUids
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(conferenceId) && isSignedIn()
+        && isValidConference(incoming())
+        && (existing().ownerUid == request.auth.uid || request.auth.uid in existing().memberUids)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'memberUids', 'name', 'committeeName', 'countryOrPerson', 'delegateName',
+          'ocPosition', 'ocTeam', 'countries', 'notes', 'accentColor', 'density',
+          'displayName', 'motto', 'conferenceDate', 'updatedAt'
+        ]);
+      allow delete: if isValidId(conferenceId) && isOwner(existing().ownerUid);
+
+      match /messages/{messageId} {
+        allow get: if isValidId(conferenceId) && isValidId(messageId) && isConferenceMember(conferenceId);
+        allow list: if isValidId(conferenceId) && isConferenceMember(conferenceId);
+        allow create: if isValidId(conferenceId) && isValidId(messageId)
+          && isValidMessage(incoming())
+          && isConferenceMember(conferenceId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(conferenceId) && isValidId(messageId) && isConferenceMember(conferenceId);
+      }
+
+      match /tasks/{taskId} {
+        allow get: if isValidId(conferenceId) && isValidId(taskId) && isConferenceMember(conferenceId);
+        allow list: if isValidId(conferenceId) && isConferenceMember(conferenceId);
+        allow create: if isValidId(conferenceId) && isValidId(taskId)
+          && isValidTask(incoming())
+          && incoming().authorUid == request.auth.uid
+          && isConferenceMember(conferenceId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(conferenceId) && isValidId(taskId)
+          && isValidTask(incoming())
+          && isConferenceMember(conferenceId)
+          && incoming().authorUid == existing().authorUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'notes', 'category', 'completed', 'updatedAt']);
+        allow delete: if isValidId(conferenceId) && isValidId(taskId) && isConferenceMember(conferenceId);
+      }
+
+      match /files/{fileId} {
+        allow get: if isValidId(conferenceId) && isValidId(fileId) && isConferenceMember(conferenceId);
+        allow list: if isValidId(conferenceId) && isConferenceMember(conferenceId);
+        allow create: if isValidId(conferenceId) && isValidId(fileId)
+          && isValidFile(incoming())
+          && isConferenceMember(conferenceId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(conferenceId) && isValidId(fileId) && isConferenceMember(conferenceId);
+      }
+
+      match /roster/{rosterId} {
+        allow get: if isValidId(conferenceId) && isValidId(rosterId) && isConferenceMember(conferenceId);
+        allow list: if isValidId(conferenceId) && isConferenceMember(conferenceId);
+        allow create: if isValidId(conferenceId) && isValidId(rosterId)
+          && isSignedIn()
+          && isValidRosterEntry(incoming())
+          && incoming().authorUid == request.auth.uid
+          && isConferenceMember(conferenceId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(conferenceId) && isValidId(rosterId)
+          && isSignedIn()
+          && isValidRosterEntry(incoming())
+          && isConferenceMember(conferenceId)
+          && incoming().authorUid == existing().authorUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['country', 'delegateName', 'bloc', 'status', 'notes', 'updatedAt']);
+        allow delete: if isValidId(conferenceId) && isValidId(rosterId) && isConferenceMember(conferenceId);
+      }
+    }
+
+    match /communityProfiles/{profileId} {
+      allow get: if isValidId(profileId) && resource.data.isPublic == true;
+      allow list: if resource.data.isPublic == true;
+      allow create: if isValidId(profileId) && isSignedIn()
+        && isValidCommunityProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(profileId) && isOwner(existing().uid)
+        && isValidCommunityProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'school', 'roleFocus', 'motto', 'bio',
+          'conferencesCount', 'awardsCount', 'portfolioUrl', 'linkedinUrl',
+          'isPublic', 'updatedAt'
+        ]);
+      allow delete: if isValidId(profileId) && isOwner(existing().uid);
+    }
+
+    match /connections/{connectionId} {
+      allow get: if isValidId(connectionId) && isSignedIn()
+        && (existing().senderUid == request.auth.uid || existing().targetUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && (resource.data.senderUid == request.auth.uid || resource.data.targetUid == request.auth.uid);
+      allow create: if isValidId(connectionId) && isSignedIn()
+        && isValidConnection(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if isValidId(connectionId) && isOwner(existing().senderUid);
+    }
+
+    match /directoryConferences/{dirId} {
+      allow get: if isValidId(dirId) && resource.data.isPublic == true;
+      allow list: if resource.data.isPublic == true;
+      allow create: if isValidId(dirId) && isSignedIn()
+        && isValidDirectoryConference(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if isValidId(dirId) && isOwner(existing().submitterUid);
+    }
+
+    match /forumPosts/{postId} {
+      allow get: if isValidId(postId) && resource.data.isPublic == true;
+      allow list: if resource.data.isPublic == true;
+      allow create: if isValidId(postId) && isSignedIn()
+        && isValidForumPost(incoming())
+        && incoming().authorUid == request.auth.uid
+        && incoming().upvotes == 0
+        && incoming().commentCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(postId) && isSignedIn()
+        && isValidForumPost(incoming())
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(existing().authorUid) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'topicTag', 'upvotes', 'commentCount', 'isPublic', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['upvotes', 'updatedAt']) && incoming().upvotes == existing().upvotes + 1) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['commentCount', 'updatedAt']) && incoming().commentCount == existing().commentCount + 1)
+        );
+      allow delete: if isValidId(postId) && isOwner(existing().authorUid);
+
+      match /comments/{commentId} {
+        allow get: if isValidId(postId) && isValidId(commentId);
+        allow list: if isValidId(postId);
+        allow create: if isValidId(postId) && isValidId(commentId) && isSignedIn()
+          && isValidForumComment(incoming())
+          && exists(/databases/$(database)/documents/forumPosts/$(postId))
+          && incoming().createdAt == request.time;
+        allow update, delete: if isValidId(postId) && isValidId(commentId) && isOwner(existing().authorUid);
+      }
+    }
+
+    match /invitations/{inviteId} {
+      allow get: if isValidId(inviteId) && isOwner(existing().senderUid);
+      allow list: if isSignedIn() && resource.data.senderUid == request.auth.uid;
+      allow create: if isValidId(inviteId) && isSignedIn()
+        && isValidInvitation(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if isValidId(inviteId) && isOwner(existing().senderUid);
+    }
+
+    match /feedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && isOwner(existing().authorUid);
+      allow list: if isSignedIn() && resource.data.authorUid == request.auth.uid;
+      allow create: if isValidId(feedbackId) && isVerifiedUser()
+        && isValidFeedbackSubmission(incoming())
+        && incoming().status == 'received'
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(feedbackId) && isOwner(existing().authorUid);
+    }
+
+    match /portfolioEntries/{entryId} {
+      allow get: if isValidId(entryId) && isOwner(existing().ownerUid);
+      allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(entryId) && isSignedIn()
+        && isValidPortfolioEntry(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(entryId) && isOwner(existing().ownerUid)
+        && isValidPortfolioEntry(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'conferenceName', 'dateIso', 'committee',
+          'role', 'summary', 'externalUrl', 'leadContact', 'leadStatus', 'updatedAt'
+        ]);
+      allow delete: if isValidId(entryId) && isOwner(existing().ownerUid);
+    }
+  }
+}

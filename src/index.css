@@ -1,0 +1,340 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-heading: 'Fraunces', Georgia, serif;
+    --font-logo: 'Playfair Display', Georgia, serif;
+    --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+    /* Calm, higher-contrast student-friendly palette */
+    --ink: #181622;
+    --ink-muted: #3B3552;
+    --calm-blue: #2D72D2;
+    --calm-blue-hover: #1E5BB8;
+    --soft-pink: #E65B94;
+    --soft-lilac: #835FD6;
+    --soft-sage: #2FA87C;
+    --soft-peach: #EC7F35;
+
+    /* Ombre stops: paler pink -> misty lilac -> darker pastel blue */
+    --ombre-pink: #FCF1F6;
+    --ombre-purple: #E7E3F3;
+    --ombre-blue: #96B7D9;
+  }
+
+  html {
+    font-family: var(--font-body);
+    font-size: 16px;
+    color: var(--ink);
+    background-color: var(--ombre-purple);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    font-family: var(--font-body);
+    font-size: 16px;
+    line-height: 1.6;
+    color: var(--ink);
+    min-height: 100vh;
+    background: linear-gradient(135deg, var(--ombre-pink) 0%, var(--ombre-purple) 48%, var(--ombre-blue) 100%);
+    background-attachment: fixed;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-heading);
+    font-variation-settings: "SOFT" 100, "WONK" 0;
+    letter-spacing: -0.025em;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--calm-blue);
+    outline-offset: 2px;
+  }
+}
+
+/* Continuous pale-pink -> lavender -> darker pastel-blue ombre canvas */
+.ombre-canvas {
+  position: relative;
+  min-height: 100vh;
+  background: linear-gradient(
+    180deg,
+    #FDF3F7 0%,
+    #F8EAF2 18%,
+    #E9E4F4 44%,
+    #BFD3E8 74%,
+    #8FB1D4 100%
+  );
+}
+
+.debatably-wordmark {
+  font-family: var(--font-logo);
+  font-style: italic;
+  font-weight: 460;
+  letter-spacing: -0.02em;
+  font-synthesis-style: none;
+}
+
+.debatably-logo-text {
+  font-family: var(--font-logo);
+  font-style: italic;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: #000000;
+  font-synthesis-style: none;
+}
+
+.ombre-drift-layer {
+  position: fixed;
+  inset: -15%;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+@keyframes ambientDriftOne {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(3%, 2.5%, 0) scale(1.06);
+  }
+}
+
+@keyframes ambientDriftTwo {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-3.5%, -2%, 0) scale(1.05);
+  }
+}
+
+.ombre-wash-pink {
+  animation: ambientDriftOne 20s ease-in-out infinite;
+  will-change: transform;
+}
+
+.ombre-wash-blue {
+  animation: ambientDriftTwo 24s ease-in-out infinite;
+  will-change: transform;
+}
+
+.ombre-wash-lilac {
+  animation: ambientDriftOne 28s ease-in-out infinite reverse;
+  will-change: transform;
+}
+
+/* Matte translucent paper card sitting softly over the ombre (compositor-friendly) */
+.paper-card {
+  background: rgba(255, 255, 255, 0.87);
+  border: 1px solid rgba(35, 31, 53, 0.12);
+}
+
+.paper-card-strong {
+  background: rgba(255, 255, 255, 0.93);
+  border: 1px solid rgba(35, 31, 53, 0.13);
+}
+
+/* Interaction feedback */
+.cta-lift {
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms ease, background-color 150ms ease, border-color 150ms ease;
+}
+
+.cta-lift:hover {
+  transform: translateY(-2px);
+}
+
+.cta-lift:active {
+  transform: translateY(0px) scale(0.99);
+}
+
+.card-lift {
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 200ms ease, border-color 200ms ease;
+}
+
+.card-lift:hover {
+  transform: translateY(-3px);
+}
+
+@keyframes fadeUpReveal {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.reveal-up {
+  animation: fadeUpReveal 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Split intro splash animations (compositor-only transform/opacity) */
+@keyframes splashPopWordmark {
+  0% {
+    opacity: 0;
+    transform: scale(0.86) translate3d(0, 14px, 0);
+  }
+  38% {
+    opacity: 1;
+    transform: scale(1.03) translate3d(0, 0, 0);
+  }
+  62% {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.42) translate3d(0, -42vh, 0);
+  }
+}
+
+@keyframes splashCurtainTop {
+  0%, 56% {
+    transform: translate3d(0, 0%, 0);
+  }
+  100% {
+    transform: translate3d(0, -104%, 0);
+  }
+}
+
+@keyframes splashCurtainBottom {
+  0%, 56% {
+    transform: translate3d(0, 0%, 0);
+  }
+  100% {
+    transform: translate3d(0, 104%, 0);
+  }
+}
+
+.splash-wordmark {
+  animation: splashPopWordmark 1600ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.splash-top {
+  animation: splashCurtainTop 1620ms cubic-bezier(0.76, 0, 0.24, 1) forwards;
+  will-change: transform;
+}
+
+.splash-bottom {
+  animation: splashCurtainBottom 1620ms cubic-bezier(0.76, 0, 0.24, 1) forwards;
+  will-change: transform;
+}
+
+/* Conference card entrance & interactive hover animations (compositor-only) */
+@keyframes conferenceCardEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes motionLivePulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+.conference-card-enter {
+  animation: conferenceCardEnter 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.conference-card-interactive {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms ease,
+    border-color 200ms ease,
+    background-color 200ms ease;
+}
+
+.conference-card-interactive:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 16px 32px rgba(17, 16, 24, 0.11);
+}
+
+.conference-card-interactive:active {
+  transform: translateY(-1px);
+  transition-duration: 120ms;
+}
+
+.conference-card-accent {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  transform: scaleX(0.22);
+  transform-origin: left center;
+  opacity: 0.65;
+  transition: transform 340ms cubic-bezier(0.34, 1.38, 0.64, 1), opacity 220ms ease;
+}
+
+.conference-card-interactive:hover .conference-card-accent,
+.conference-card-interactive[data-selected='true'] .conference-card-accent {
+  transform: scaleX(1);
+  opacity: 1;
+}
+
+/* Clipped clickable return-to-homepage arrow silhouette */
+.return-home-arrow {
+  clip-path: polygon(16px 0%, 100% 0%, 100% 100%, 16px 100%, 0% 50%);
+  border-top-right-radius: 9999px;
+  border-bottom-right-radius: 9999px;
+}
+
+.motion-live-dot {
+  animation: motionLivePulse 1.4s ease-in-out infinite;
+}
+
+@media (pointer: coarse) {
+  .global-cursor-layer {
+    display: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cta-lift,
+  .card-lift,
+  .reveal-up,
+  .ombre-wash-pink,
+  .ombre-wash-blue,
+  .ombre-wash-lilac,
+  .splash-wordmark,
+  .splash-top,
+  .splash-bottom,
+  .conference-card-enter,
+  .conference-card-interactive,
+  .conference-card-accent,
+  .motion-live-dot {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+
+  .conference-card-enter {
+    opacity: 1 !important;
+  }
+
+  .global-cursor-layer {
+    display: none !important;
+  }
+}

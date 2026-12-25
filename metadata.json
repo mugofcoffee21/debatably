@@ -1,0 +1,10 @@
+{
+  "name": "Remix Debatably",
+  "description": "Three-way assistive Model UN platform connecting delegates, Organizing Committee members, and chairs in one workspace.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

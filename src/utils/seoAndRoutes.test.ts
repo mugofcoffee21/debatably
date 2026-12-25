@@ -1,0 +1,109 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildRobotsTxt,
+  buildSitemapXml,
+  getRoutePath,
+  injectHeadSeoMeta,
+  parseRouteFromLocation,
+  resolveSiteOrigin,
+  ROUTE_SEO_LIST,
+} from './seoAndRoutes';
+
+test('parseRouteFromLocation handles clean paths, trailing slashes, legacy ?page=, and autostart', () => {
+  assert.equal(parseRouteFromLocation('/'), 'home');
+  assert.equal(parseRouteFromLocation('/about'), 'about');
+  assert.equal(parseRouteFromLocation('/directory/'), 'directory');
+  assert.equal(parseRouteFromLocation('/resources'), 'resources');
+  assert.equal(parseRouteFromLocation('/portfolio'), 'portfolio');
+  assert.equal(parseRouteFromLocation('/legal'), 'legal');
+  assert.equal(parseRouteFromLocation('/', '?page=floor'), 'floor');
+  assert.equal(parseRouteFromLocation('/', '?autostart=1'), 'workspace');
+  assert.equal(parseRouteFromLocation('/unknown-path'), 'home');
+  assert.equal(getRoutePath('portfolio'), '/portfolio');
+  assert.equal(getRoutePath('resources'), '/resources');
+});
+
+test('buildSitemapXml includes only the 8 indexable public URLs and excludes private routes', () => {
+  const xml = buildSitemapXml('https://debatably.pages.dev', '2026-12-24');
+  assert.ok(xml.includes('<?xml version="1.0" encoding="UTF-8"?>'));
+  assert.ok(xml.includes('<loc>https://debatably.pages.dev/</loc>'));
+  assert.ok(xml.includes('<loc>https://debatably.pages.dev/about</loc>'));
+  assert.ok(xml.includes('<loc>https://debatably.pages.dev/resources</loc>'));
+  assert.ok(xml.includes('<loc>https://debatably.pages.dev/directory</loc>'));
+  assert.ok(xml.includes('<loc>https://debatably.pages.dev/floor</loc>'));
+  assert.ok(xml.includes('<loc>https://debatably.pages.dev/community</loc>'));
+  assert.ok(xml.includes('<loc>https://debatably.pages.dev/feedback</loc>'));
+  assert.ok(xml.includes('<loc>https://debatably.pages.dev/legal</loc>'));
+  assert.equal(xml.includes('/workspace'), false);
+  assert.equal(xml.includes('/analytics'), false);
+  assert.equal(xml.includes('/invite'), false);
+  assert.equal(xml.includes('/portfolio'), false);
+  assert.equal(ROUTE_SEO_LIST.filter((r) => r.indexable).length, 8);
+});
+
+test('buildRobotsTxt blocks private app paths and /api/ and links to sitemap.xml', () => {
+  const txt = buildRobotsTxt('https://live.example.com');
+  assert.ok(txt.includes('Allow: /'));
+  assert.ok(txt.includes('Disallow: /api/'));
+  assert.ok(txt.includes('Disallow: /portfolio'));
+  assert.ok(txt.includes('Disallow: /workspace'));
+  assert.ok(txt.includes('Sitemap: https://live.example.com/sitemap.xml'));
+});
+
+test('resolveSiteOrigin prefers PUBLIC_SITE_URL, then APP_URL, then request host, then default', () => {
+  assert.equal(
+    resolveSiteOrigin({
+      publicSiteUrl: 'https://debatably.org/',
+      appUrl: 'https://ais.run.app',
+      requestHost: 'localhost:3000',
+    }),
+    'https://debatably.org'
+  );
+  assert.equal(
+    resolveSiteOrigin({
+      publicSiteUrl: '',
+      appUrl: 'https://ais.run.app/app',
+      requestHost: 'localhost:3000',
+    }),
+    'https://ais.run.app'
+  );
+  assert.equal(
+    resolveSiteOrigin({
+      publicSiteUrl: '',
+      appUrl: 'MY_APP_URL',
+      requestProtocol: 'http',
+      requestHost: 'localhost:3000',
+    }),
+    'http://localhost:3000'
+  );
+});
+
+test('injectHeadSeoMeta sets route title, canonical, noindex on private pages, and optional verification token', () => {
+  const baseHtml = `<!doctype html><html><head>
+    <title>Old</title>
+    <meta name="description" content="old" />
+    <meta property="og:title" content="old" />
+    <meta property="og:description" content="old" />
+    <meta property="og:url" content="https://old/" />
+    <link rel="canonical" href="https://old/" />
+    <meta name="twitter:title" content="old" />
+    <meta name="twitter:description" content="old" />
+  </head><body></body></html>`;
+
+  const pub = injectHeadSeoMeta(baseHtml, {
+    origin: 'https://debatably.pages.dev',
+    pathname: '/directory',
+    googleSiteVerification: 'abc_123-XYZ',
+  });
+  assert.ok(pub.includes('<title>Conferences Directory — Debatably</title>'));
+  assert.ok(pub.includes('<link rel="canonical" href="https://debatably.pages.dev/directory" />'));
+  assert.ok(pub.includes('<meta name="google-site-verification" content="abc_123-XYZ" />'));
+  assert.equal(pub.includes('noindex'), false);
+
+  const priv = injectHeadSeoMeta(baseHtml, {
+    origin: 'https://debatably.pages.dev',
+    pathname: '/portfolio',
+  });
+  assert.ok(priv.includes('<meta name="robots" content="noindex, nofollow" />'));
+});
