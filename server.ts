@@ -17,16 +17,17 @@ import {
   parseAllowedOrigins,
   sanitizeServerString,
   withTimeout,
-} from './serverUtils';
-import { filterCatalogConferences } from './serverMunCatalog';
-import { filterCatalogResources, PUBLIC_RESOURCES_CATALOG } from './serverResourcesCatalog';
-import { isValidResourceCategory, type PublicResource, type ResourceCategory } from './src/utils/resourcesLogic';
+} from './serverUtils.ts';
+import { filterCatalogConferences } from './serverMunCatalog.ts';
+import { filterCatalogResources, PUBLIC_RESOURCES_CATALOG } from './serverResourcesCatalog.ts';
+import { isValidResourceCategory, type PublicResource, type ResourceCategory } from './src/utils/resourcesLogic.ts';
 import {
+  buildPublicInviteUrl,
   buildRobotsTxt,
   buildSitemapXml,
   injectHeadSeoMeta,
   resolveSiteOrigin,
-} from './src/utils/seoAndRoutes';
+} from './src/utils/seoAndRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,7 +65,10 @@ const discoverCache = createTtlCache<{
   conferences: unknown[];
   citations: Array<{ url: string; title?: string }>;
   mode: 'google' | 'catalog';
+  liveCount: number;
+  catalogCount: number;
   hasMore: boolean;
+  notice?: string;
 }>({
   ttlMs: 15 * 60_000,
   maxEntries: 120,
@@ -239,21 +243,64 @@ function getRequestOrigin(req: express.Request): string {
   });
 }
 
+function getEmailDeliveryConfig(): {
+  provider: 'resend' | 'smtp' | null;
+  resendApiKey?: string;
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpUser?: string;
+  smtpPass?: string;
+  fromAddress?: string;
+} {
+  const resendApiKey = process.env.RESEND_API_KEY?.trim();
+  if (resendApiKey) {
+    return {
+      provider: 'resend',
+      resendApiKey,
+      fromAddress:
+        process.env.EMAIL_FROM?.trim() ||
+        process.env.RESEND_FROM?.trim() ||
+        process.env.SMTP_FROM?.trim() ||
+        'Debatably <onboarding@resend.dev>',
+    };
+  }
+
+  const smtpUser = process.env.SMTP_USER?.trim();
+  const smtpPass = process.env.SMTP_PASS?.trim();
+  const rawHost = process.env.SMTP_HOST?.trim();
+  const smtpHost =
+    rawHost || (smtpUser && /@gmail\.com$/i.test(smtpUser) ? 'smtp.gmail.com' : '');
+
+  if (smtpHost && smtpUser && smtpPass) {
+    const isGmail = /gmail\.com$/i.test(smtpHost);
+    const defaultPort = isGmail ? 465 : 587;
+    return {
+      provider: 'smtp',
+      smtpHost,
+      smtpPort: Number(process.env.SMTP_PORT || defaultPort),
+      smtpUser,
+      smtpPass,
+      fromAddress: process.env.SMTP_FROM?.trim() || process.env.EMAIL_FROM?.trim() || smtpUser,
+    };
+  }
+
+  return { provider: null };
+}
+
 function getSafeBackendConfigSummary() {
+  const emailCfg = getEmailDeliveryConfig();
   return {
     nodeEnv: process.env.NODE_ENV || 'development',
-    port: 3000,
+    port: Number(process.env.PORT) || 3000,
     hasGeminiKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
     hasAnthropicKey: Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
     hasAppUrl: Boolean(process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'),
     hasPublicSiteUrl: Boolean(process.env.PUBLIC_SITE_URL?.trim()),
     hasGoogleVerification: Boolean(process.env.GOOGLE_SITE_VERIFICATION?.trim()),
-    hasSmtp: Boolean(
-      process.env.SMTP_HOST?.trim() &&
-        process.env.SMTP_USER?.trim() &&
-        process.env.SMTP_PASS?.trim()
-    ),
-    smtpPort: Number(process.env.SMTP_PORT || 587),
+    emailProvider: emailCfg.provider,
+    hasResendKey: Boolean(process.env.RESEND_API_KEY?.trim()),
+    hasSmtp: emailCfg.provider === 'smtp',
+    smtpPort: emailCfg.smtpPort || Number(process.env.SMTP_PORT || 587),
     jsonBodyLimit: JSON_BODY_LIMIT,
     allowedOriginCount: allowedOrigins.length,
     dailyAiRequestLimit: AI_DAILY_REQUEST_LIMIT,
@@ -563,86 +610,58 @@ app.post('/api/ai/analytics', makeRateLimitMiddleware(aiLimiter, 'ai_analytics')
   }
 });
 
-app.post('/api/conferences/discover', makeRateLimitMiddleware(discoverLimiter, 'discover'), async (req, res) => {
-  const locality = sanitizeServerString(req.body?.locality, 100);
-  const committee = sanitizeServerString(req.body?.committee, 100);
-  const queryText = sanitizeServerString(req.body?.queryText, 200);
-  const personalized = Boolean(req.body?.personalized);
-  const requestedLimit = Math.max(4, Math.min(16, Number(req.body?.limit) || 8));
-  const excludeNames = Array.isArray(req.body?.excludeNames)
-    ? req.body.excludeNames
-        .slice(0, 150)
-        .map((n: unknown) => sanitizeServerString(n, 140))
-        .filter(Boolean)
-    : [];
+const DISCOVERY_BATCH_FOCUSES = [
+  'major upcoming 2026 and 2027 flagship and metro Model UN conferences across India (Delhi NCR, Mumbai, Bengaluru, Hyderabad, Chennai, Pune, Kolkata)',
+  'North India school, university, and city Model UN conferences in Chandigarh, Jaipur, Udaipur, Ajmer, Dehradun, Mussoorie, Lucknow, Kanpur, Roorkee, Noida, and Gurugram',
+  'South India collegiate, engineering, and high school Model UN conferences in Bengaluru, Mysuru, Manipal, Mangalore, Hyderabad, Chennai, Coimbatore, Vellore, Kochi, and Thiruvananthapuram',
+  'West and Central India Model UN conferences in Mumbai, Navi Mumbai, Pune, Ahmedabad, Vadodara, Surat, Goa, Indore, Bhopal, Nagpur, and Nashik',
+  'East and Northeast India Model UN conferences in Kolkata, Bhubaneswar, Kharagpur, Guwahati, Shillong, Patna, Ranchi, Siliguri, and Gangtok',
+  'Indian law university (NLU), IIT, NIT, IIM, and business school Model UN conferences and crisis summits across India',
+  'international Asia-Pacific and Middle East Model UN conferences in Singapore, Kuala Lumpur, Hong Kong, Tokyo, Seoul, Dubai, Abu Dhabi, Doha, Sydney, and Melbourne',
+  'international UK and Europe Model UN conferences in London, Oxford, Cambridge, The Hague, Geneva, Paris, Vienna, Berlin, Madrid, Rome, and Istanbul',
+  'international North America and hybrid/online Model UN conferences in Boston, New Haven, New York, Washington DC, Berkeley, Chicago, Toronto, Montreal, and Vancouver',
+];
 
-  const catalogFallback = () => {
-    const { conferences, hasMore } = filterCatalogConferences({
-      locality,
-      committee,
-      queryText,
-      excludeNames,
-      limit: requestedLimit,
-    });
-    return {
-      conferences,
-      citations: [] as Array<{ url: string; title?: string }>,
-      mode: 'catalog' as const,
-      hasMore,
-    };
-  };
+function normalizeConferenceKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\b20\d{2}\b/g, ' ')
+    .replace(/\b(model united nations|mun)\b/g, 'mun')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
 
+function normalizeWebsiteKey(raw?: string): string {
+  if (!raw) return '';
   try {
-    const excludeKey = excludeNames.length > 0 ? String(excludeNames.length) : '0';
-    const cacheKey = `${locality.toLowerCase()}|${committee.toLowerCase()}|${queryText.toLowerCase()}|${personalized ? 'p' : 'a'}|${excludeKey}`;
-    const cached = discoverCache.get(cacheKey);
-    if (cached && excludeNames.length === 0) {
-      res.setHeader('X-Cache', 'HIT');
-      res.json(cached);
-      return;
-    }
+    const parsed = new URL(raw);
+    return `${parsed.hostname.replace(/^www\./, '').toLowerCase()}${parsed.pathname.replace(/\/+$/, '').toLowerCase()}`;
+  } catch {
+    return '';
+  }
+}
 
-    const ai = getAiClient();
-    const budget = aiBudget.check();
-    if (!ai || !budget.allowed) {
-      res.json(catalogFallback());
-      return;
-    }
-
-    aiBudget.record();
-
-    const searchPrompt = [
-      'Search the web for real upcoming Model United Nations (MUN) conferences taking place in 2026 and 2027.',
-      'Prioritize conferences across India first (including university, city, and smaller school MUNs in cities like Delhi, Mumbai, Bengaluru, Hyderabad, Chennai, Pune, Kolkata, Jaipur, Chandigarh, Ahmedabad, Kochi, Indore, Lucknow, Dehradun, etc.) before adding international ones.',
-      locality ? `Focus on city, state, or country: ${locality}.` : '',
-      committee ? `Highlight conferences offering committee: ${committee}.` : '',
-      queryText ? `Additional preference: ${queryText}.` : '',
-      excludeNames.length > 0
-        ? `Do NOT repeat any of these already listed conferences: ${excludeNames.slice(0, 40).join(', ')}.`
-        : '',
-      `Return ONLY valid JSON (no markdown commentary) with this exact shape: {"conferences":[{"name":"...","locality":"City, India","dateIso":"YYYY-MM-DD","committee":"UNSC / DISEC","websiteUrl":"https://...","description":"One factual sentence"}]} containing up to ${requestedLimit} real conferences.`,
-    ]
-      .filter(Boolean)
-      .join(' ');
-
-    const interaction = await withTimeout(
-      ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: searchPrompt,
-        tools: [{ type: 'google_search' }],
-        store: false,
-      }),
-      Math.min(AI_TIMEOUT_MS, 25_000),
-      'Conference discovery'
-    );
-
-    const citations: Array<{ url: string; title?: string }> = [];
-    for (const step of interaction.steps ?? []) {
-      if (step.type === 'model_output') {
-        for (const block of step.content ?? []) {
-          if (block.type === 'text') {
-            for (const ann of block.annotations ?? []) {
-              if (ann.type === 'url_citation' && ann.url) {
+function extractGroundedCitations(interaction: {
+  steps?: Array<{
+    type?: string;
+    content?: Array<{
+      type?: string;
+      annotations?: Array<{ type?: string; url?: string; title?: string }>;
+    }>;
+  }>;
+}): Array<{ url: string; title?: string }> {
+  const seen = new Set<string>();
+  const citations: Array<{ url: string; title?: string }> = [];
+  for (const step of interaction.steps ?? []) {
+    if (step.type === 'model_output') {
+      for (const block of step.content ?? []) {
+        if (block.type === 'text') {
+          for (const ann of block.annotations ?? []) {
+            if (ann.type === 'url_citation' && ann.url && /^https?:\/\//i.test(ann.url)) {
+              const key = ann.url.toLowerCase();
+              if (!seen.has(key)) {
+                seen.add(key);
                 citations.push({ url: ann.url, title: ann.title });
               }
             }
@@ -650,60 +669,212 @@ app.post('/api/conferences/discover', makeRateLimitMiddleware(discoverLimiter, '
         }
       }
     }
+  }
+  return citations;
+}
 
-    // Extract JSON object even if the grounded response includes prose before/after
-    const rawOut = interaction.output_text || '';
-    const jsonMatch = rawOut.match(/\{[\s\S]*\}/);
-    const parsed = parseModelJson<{ conferences?: Array<Record<string, unknown>> }>(
-      jsonMatch ? jsonMatch[0] : rawOut,
-      { conferences: [] }
-    );
+app.post('/api/conferences/discover', makeRateLimitMiddleware(discoverLimiter, 'discover'), async (req, res) => {
+  const locality = sanitizeServerString(req.body?.locality, 100);
+  const committee = sanitizeServerString(req.body?.committee, 100);
+  const queryText = sanitizeServerString(req.body?.queryText, 200);
+  const personalized = Boolean(req.body?.personalized);
+  const batch = Math.max(0, Math.min(50, Math.floor(Number(req.body?.batch) || 0)));
+  const requestedLimit = Math.max(4, Math.min(16, Number(req.body?.limit) || 8));
+  const excludeNames = Array.isArray(req.body?.excludeNames)
+    ? req.body.excludeNames
+        .slice(0, 150)
+        .map((n: unknown) => sanitizeServerString(n, 140))
+        .filter(Boolean)
+    : [];
+  const excludeUrls = Array.isArray(req.body?.excludeUrls)
+    ? req.body.excludeUrls
+        .slice(0, 150)
+        .map((u: unknown) => sanitizeServerString(u, 300))
+        .filter(Boolean)
+    : [];
 
-    const excludedSet = new Set(excludeNames.map((n: string) => n.toLowerCase()));
-    const liveItems = Array.isArray(parsed.conferences)
-      ? parsed.conferences
-          .map((item) => ({
-            name: sanitizeServerString(item.name, 140),
-            locality: sanitizeServerString(item.locality, 120),
-            dateIso: sanitizeServerString(item.dateIso, 40) || '2027-02-01',
-            committee: sanitizeServerString(item.committee, 120) || 'UNGA / UNSC',
-            websiteUrl: sanitizeServerString(item.websiteUrl, 300) || undefined,
-            description: sanitizeServerString(item.description, 400),
-          }))
-          .filter((item) => item.name && item.locality && !excludedSet.has(item.name.toLowerCase()))
-      : [];
+  const isPaginationOrRefresh = excludeNames.length > 0 || batch > 0;
 
-    // Supplement with India-first catalog entries if live search returned fewer than requested
-    const supplemental = filterCatalogConferences({
+  const catalogFallback = (notice?: string) => {
+    const { conferences, hasMore } = filterCatalogConferences({
       locality,
       committee,
       queryText,
-      excludeNames: [...excludeNames, ...liveItems.map((i) => i.name)],
-      limit: Math.max(0, requestedLimit - liveItems.length),
+      excludeNames,
+      limit: requestedLimit,
     });
+    const tagged = conferences.map((c) => ({ ...c, source: 'catalog' as const }));
+    return {
+      conferences: tagged,
+      citations: [] as Array<{ url: string; title?: string }>,
+      mode: 'catalog' as const,
+      liveCount: 0,
+      catalogCount: tagged.length,
+      hasMore,
+      notice,
+    };
+  };
 
-    const combined = [...liveItems, ...supplemental.conferences];
-    if (combined.length === 0) {
-      res.json(catalogFallback());
+  try {
+    const cacheKey = `${locality.toLowerCase()}|${committee.toLowerCase()}|${queryText.toLowerCase()}|${personalized ? 'p' : 'a'}|b${batch}`;
+    if (!isPaginationOrRefresh) {
+      const cached = discoverCache.get(cacheKey);
+      if (cached) {
+        res.setHeader('X-Cache', 'HIT');
+        res.json(cached);
+        return;
+      }
+    }
+
+    const ai = getAiClient();
+    const budget = aiBudget.check();
+    if (!ai) {
+      res.json(catalogFallback('Live Google Search is currently unavailable. Showing curated India-first catalog conferences instead.'));
+      return;
+    }
+    if (!budget.allowed) {
+      res.json(catalogFallback('Daily live search limit reached. Showing curated catalog conferences instead.'));
       return;
     }
 
-    const result = {
-      conferences: combined.slice(0, requestedLimit),
-      citations: citations.slice(0, 10),
-      mode: (liveItems.length > 0 ? 'google' : 'catalog') as 'google' | 'catalog',
-      hasMore: supplemental.hasMore || liveItems.length >= requestedLimit,
+    const excludedRawSet = new Set(excludeNames.map((n: string) => n.toLowerCase()));
+    const excludedNormSet = new Set(excludeNames.map((n: string) => normalizeConferenceKey(n)).filter(Boolean));
+    const excludedUrlSet = new Set(excludeUrls.map((u: string) => normalizeWebsiteKey(u)).filter(Boolean));
+
+    const runGoogleDiscoveryPass = async (focusIdx: number) => {
+      aiBudget.record();
+      const focusTrack = DISCOVERY_BATCH_FOCUSES[focusIdx % DISCOVERY_BATCH_FOCUSES.length];
+      const cycleHint =
+        focusIdx >= DISCOVERY_BATCH_FOCUSES.length
+          ? 'Look for lesser-known independent, regional, chapter, or emerging school and college MUN conferences not commonly listed on top-10 lists.'
+          : '';
+      const seasonHints = ['January to June 2027', 'July to December 2026', 'August 2026 to May 2027', '2026–2027 academic season'];
+      const seasonHint = seasonHints[focusIdx % seasonHints.length];
+
+      const searchPrompt = [
+        `Search Google for REAL upcoming Model United Nations (MUN) conferences for ${seasonHint}.`,
+        locality
+          ? `Strictly focus on conferences located in or near: ${locality}.`
+          : `Focus track for this batch: ${focusTrack}.`,
+        committee ? `Prefer conferences that feature committee: ${committee}.` : '',
+        queryText ? `Additional preference: ${queryText}.` : '',
+        cycleHint,
+        excludeNames.length > 0
+          ? `CRITICAL: Do NOT return any of these already-loaded conferences (or renamed editions of them): ${excludeNames.slice(-120).join(' | ')}.`
+          : '',
+        'Only include real conferences verified from Google Search results with real working official/registration https:// URLs when available. Never invent fake conferences.',
+        `Return ONLY a valid JSON object (no markdown fences, no extra prose) with this exact shape: {"conferences":[{"name":"Official Conference Name","locality":"City, Country","dateIso":"YYYY-MM-DD","committee":"UNSC / DISEC / AIPPM","websiteUrl":"https://...","description":"One concise factual sentence."}]} containing up to ${requestedLimit} distinct real conferences.`,
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input: searchPrompt,
+          tools: [{ type: 'google_search' }],
+          store: false,
+        }),
+        Math.min(AI_TIMEOUT_MS, 35_000),
+        'Google conference discovery'
+      );
+
+      const citations = extractGroundedCitations(interaction);
+      const rawOut = interaction.output_text || '';
+      const jsonMatch = rawOut.match(/\{[\s\S]*\}/);
+      const parsed = parseModelJson<{ conferences?: Array<Record<string, unknown>> }>(
+        jsonMatch ? jsonMatch[0] : rawOut,
+        { conferences: [] }
+      );
+
+      const seenBatchKeys = new Set<string>();
+      const items = Array.isArray(parsed.conferences)
+        ? parsed.conferences
+            .map((item) => {
+              const name = sanitizeServerString(item.name, 140);
+              const rawDate = sanitizeServerString(item.dateIso, 40);
+              const dateIso = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '2027-02-01';
+              const websiteUrl = sanitizeServerString(item.websiteUrl, 300);
+              return {
+                name,
+                locality: sanitizeServerString(item.locality, 120),
+                dateIso,
+                committee: sanitizeServerString(item.committee, 120) || 'UNGA / UNSC',
+                websiteUrl: /^https?:\/\//i.test(websiteUrl) ? websiteUrl : undefined,
+                description: sanitizeServerString(item.description, 400),
+                source: 'google' as const,
+              };
+            })
+            .filter((item) => {
+              if (!item.name || !item.locality) return false;
+              const rawKey = item.name.toLowerCase();
+              const normKey = normalizeConferenceKey(item.name);
+              const urlKey = normalizeWebsiteKey(item.websiteUrl);
+              if (excludedRawSet.has(rawKey)) return false;
+              if (normKey && excludedNormSet.has(normKey)) return false;
+              if (urlKey && excludedUrlSet.has(urlKey)) return false;
+              const dedupeKey = normKey || rawKey;
+              if (seenBatchKeys.has(dedupeKey)) return false;
+              seenBatchKeys.add(dedupeKey);
+              return true;
+            })
+        : [];
+
+      return { items, citations };
     };
 
-    if (excludeNames.length === 0) {
-      discoverCache.set(cacheKey, result);
+    let primary = await runGoogleDiscoveryPass(batch);
+    let combinedLive = [...primary.items];
+    let combinedCitations = [...primary.citations];
+
+    // If the first Google Search batch yielded zero new unique conferences, retry once on the next focus track
+    if (combinedLive.length === 0 && aiBudget.check().allowed) {
+      const retry = await runGoogleDiscoveryPass(batch + 1);
+      combinedLive = retry.items;
+      const seenCite = new Set(combinedCitations.map((c) => c.url.toLowerCase()));
+      for (const c of retry.citations) {
+        if (!seenCite.has(c.url.toLowerCase())) {
+          seenCite.add(c.url.toLowerCase());
+          combinedCitations.push(c);
+        }
+      }
     }
-    res.setHeader('X-Cache', 'MISS');
-    res.json(result);
+
+    if (combinedLive.length > 0) {
+      const finalItems = combinedLive.slice(0, requestedLimit);
+      const result = {
+        conferences: finalItems,
+        citations: combinedCitations.slice(0, 12),
+        mode: 'google' as const,
+        liveCount: finalItems.length,
+        catalogCount: 0,
+        hasMore: true,
+        notice: `Loaded ${finalItems.length} new conference${finalItems.length === 1 ? '' : 's'} live from Google Search.`,
+      };
+      if (!isPaginationOrRefresh) {
+        discoverCache.set(cacheKey, result);
+      }
+      res.setHeader('X-Cache', 'MISS');
+      res.json(result);
+      return;
+    }
+
+    // No new unique results from Google Search on either pass
+    const fallback = catalogFallback('Google Search did not return new unique conferences for that filter right now. Try clicking Load more again or loosening a filter.');
+    res.json({
+      ...fallback,
+      citations: combinedCitations.slice(0, 10),
+    });
   } catch (err) {
     logServerError('api/conferences/discover', err);
-    // Always return HTTP 200 with real India-first catalog conferences so the directory never breaks
-    res.json(catalogFallback());
+    const isTimeout = err instanceof Error && /timed out/i.test(err.message);
+    res.json(
+      catalogFallback(
+        isTimeout
+          ? 'Google Search took too long to respond. Showing curated catalog conferences while you try again.'
+          : 'Live Google Search ran into a temporary issue. Showing curated catalog conferences instead.'
+      )
+    );
   }
 });
 
@@ -776,9 +947,96 @@ app.post('/api/files/extract', makeRateLimitMiddleware(filesLimiter, 'files_extr
   }
 });
 
+function escapeEmailHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeEmailHeader(value: string, maxLen = 180): string {
+  return value.replace(/[\r\n]+/g, ' ').trim().slice(0, maxLen);
+}
+
+function isValidEmailAddress(value: string): boolean {
+  return (
+    value.length >= 3 &&
+    value.length <= 200 &&
+    !/[\r\n]/.test(value) &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
+  );
+}
+
+function buildInviteMailContent(opts: {
+  inviteType: 'platform' | 'conference';
+  senderName: string;
+  conferenceName: string;
+  roleOffered: string;
+  inviteUrl: string;
+}) {
+  const safeSender = sanitizeEmailHeader(opts.senderName || 'A teammate', 100);
+  const safeConf = sanitizeEmailHeader(opts.conferenceName || 'a conference workspace', 120);
+  const safeRole = sanitizeEmailHeader(opts.roleOffered || 'Co-member', 40);
+
+  const subject =
+    opts.inviteType === 'conference'
+      ? `${safeSender} invited you to ${safeConf} on Debatably`
+      : `${safeSender} invited you to join Debatably`;
+
+  const textBody =
+    opts.inviteType === 'conference'
+      ? `Hi there,\n\n${safeSender} invited you to collaborate on "${safeConf}" as ${safeRole} on Debatably.\n\nAccept your invitation here:\n${opts.inviteUrl}\n\n— Debatably (debatably.pages.dev)`
+      : `Hi there,\n\n${safeSender} invited you to Debatably, the workspace for Model UN delegates, OC teams, and chairs.\n\nJoin here:\n${opts.inviteUrl}\n\n— Debatably (debatably.pages.dev)`;
+
+  const htmlHeading =
+    opts.inviteType === 'conference'
+      ? `You’re invited to ${escapeEmailHtml(safeConf)}`
+      : 'You’re invited to Debatably';
+
+  const htmlIntro =
+    opts.inviteType === 'conference'
+      ? `<strong>${escapeEmailHtml(safeSender)}</strong> invited you to collaborate on <strong>${escapeEmailHtml(safeConf)}</strong> as <strong>${escapeEmailHtml(safeRole)}</strong> on Debatably.`
+      : `<strong>${escapeEmailHtml(safeSender)}</strong> invited you to Debatably, the workspace for Model UN delegates, Organizing Committee teams, and chairs.`;
+
+  const safeHref = escapeEmailHtml(opts.inviteUrl);
+  const htmlBody = `<!doctype html>
+<html>
+  <body style="margin:0;padding:24px;background:#F6F3FA;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#181622;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #DDD6E8;border-radius:16px;overflow:hidden;">
+      <tr>
+        <td style="padding:28px 28px 16px;">
+          <p style="margin:0 0 8px;font-size:13px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#2D72D2;">Debatably</p>
+          <h1 style="margin:0 0 12px;font-size:22px;line-height:1.25;color:#111018;">${htmlHeading}</h1>
+          <p style="margin:0 0 22px;font-size:15px;line-height:1.55;color:#3B3552;">${htmlIntro}</p>
+          <a href="${safeHref}" style="display:inline-block;padding:12px 24px;border-radius:999px;background:#2D72D2;color:#FFFFFF;font-size:15px;font-weight:600;text-decoration:none;">Open invitation</a>
+          <p style="margin:20px 0 0;font-size:12px;line-height:1.5;color:#6E6884;">If the button doesn’t work, copy and paste this link:<br/><a href="${safeHref}" style="color:#2D72D2;word-break:break-all;">${safeHref}</a></p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+
+  return { subject, textBody, htmlBody };
+}
+
+app.get('/api/invites/status', (_req, res) => {
+  const emailCfg = getEmailDeliveryConfig();
+  res.json({
+    configured: Boolean(emailCfg.provider),
+    provider: emailCfg.provider,
+  });
+});
+
 app.post('/api/invites/send', makeRateLimitMiddleware(invitesLimiter, 'invites_send'), async (req, res) => {
+  let fallbackInviteUrl: string | undefined;
+  let fallbackMailtoUrl: string | undefined;
+
   try {
     const recipientEmail = sanitizeServerString(req.body?.recipientEmail, 200);
+    const rawSenderEmail = sanitizeServerString(req.body?.senderEmail, 200);
+    const senderEmail = isValidEmailAddress(rawSenderEmail) ? rawSenderEmail : undefined;
     const inviteType = req.body?.inviteType === 'conference' ? 'conference' : 'platform';
     const senderName = sanitizeServerString(req.body?.senderName, 100) || 'A teammate';
     const conferenceId = sanitizeServerString(req.body?.conferenceId, 128);
@@ -786,7 +1044,7 @@ app.post('/api/invites/send', makeRateLimitMiddleware(invitesLimiter, 'invites_s
     const roleOffered = sanitizeServerString(req.body?.roleOffered, 40) || 'Co-member';
     const inviteCode = sanitizeServerString(req.body?.inviteCode, 64) || 'mun';
 
-    if (!recipientEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+    if (!isValidEmailAddress(recipientEmail)) {
       res.status(400).json({ error: 'Please enter a valid email address.' });
       return;
     }
@@ -798,53 +1056,96 @@ app.post('/api/invites/send', makeRateLimitMiddleware(invitesLimiter, 'invites_s
       return;
     }
 
-    const baseUrl = process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
-      ? process.env.APP_URL.replace(/\/$/, '')
-      : `${req.protocol}://${req.get('host')}`;
-    const inviteUrl = conferenceId
-      ? `${baseUrl}/?invite=${encodeURIComponent(inviteCode)}&conf=${encodeURIComponent(conferenceId)}`
-      : `${baseUrl}/?invite=${encodeURIComponent(inviteCode)}`;
+    const baseUrl = getRequestOrigin(req);
+    const inviteUrl = buildPublicInviteUrl(inviteCode, conferenceId || undefined, baseUrl);
+    fallbackInviteUrl = inviteUrl;
 
-    const smtpHost = process.env.SMTP_HOST?.trim();
-    const smtpUser = process.env.SMTP_USER?.trim();
-    const smtpPass = process.env.SMTP_PASS?.trim();
+    const { subject, textBody, htmlBody } = buildInviteMailContent({
+      inviteType,
+      senderName,
+      conferenceName,
+      roleOffered,
+      inviteUrl,
+    });
+    const mailtoUrl = `mailto:${encodeURIComponent(recipientEmail)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(textBody)}`;
+    fallbackMailtoUrl = mailtoUrl;
 
-    if (smtpHost && smtpUser && smtpPass) {
-      const smtpPort = Number(process.env.SMTP_PORT || 587);
+    const emailCfg = getEmailDeliveryConfig();
+
+    if (emailCfg.provider === 'resend' && emailCfg.resendApiKey) {
+      const resendRes = await withTimeout(
+        fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${emailCfg.resendApiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: emailCfg.fromAddress,
+            to: [recipientEmail],
+            ...(senderEmail ? { reply_to: senderEmail } : {}),
+            subject,
+            text: textBody,
+            html: htmlBody,
+          }),
+        }),
+        15_000,
+        'Resend email delivery'
+      );
+
+      if (!resendRes.ok) {
+        const errPayload = (await resendRes.json().catch(() => ({}))) as { message?: string };
+        throw new Error(errPayload.message || `Email provider returned status ${resendRes.status}.`);
+      }
+
+      res.json({
+        deliveredVia: 'email',
+        provider: 'resend',
+        emailConfigured: true,
+        inviteUrl,
+        mailtoUrl,
+        message: `Invitation email sent to ${recipientEmail}.`,
+      });
+      return;
+    }
+
+    if (emailCfg.provider === 'smtp' && emailCfg.smtpHost && emailCfg.smtpUser && emailCfg.smtpPass) {
+      const smtpPort = emailCfg.smtpPort || 587;
+      const isGmail = /gmail\.com$/i.test(emailCfg.smtpHost);
       const transporter = nodemailer.createTransport({
-        host: smtpHost,
-        port: smtpPort,
-        secure: smtpPort === 465,
-        connectionTimeout: 10000,
-        greetingTimeout: 10000,
-        socketTimeout: 15000,
-        auth: { user: smtpUser, pass: smtpPass },
+        ...(isGmail ? { service: 'gmail' } : { host: emailCfg.smtpHost, port: smtpPort, secure: smtpPort === 465 }),
+        connectionTimeout: 12000,
+        greetingTimeout: 12000,
+        socketTimeout: 18000,
+        auth: { user: emailCfg.smtpUser, pass: emailCfg.smtpPass },
       });
 
-      const subject =
-        inviteType === 'conference'
-          ? `${senderName} invited you to ${conferenceName || 'a conference workspace'} on Debatably`
-          : `${senderName} invited you to join Debatably`;
-
-      const textBody =
-        inviteType === 'conference'
-          ? `Hi there,\n\n${senderName} invited you to collaborate on "${conferenceName || 'Conference'}" as ${roleOffered} on Debatably.\n\nOpen your invite link:\n${inviteUrl}\n`
-          : `Hi there,\n\n${senderName} invited you to Debatably, the workspace for Model UN delegates, OC teams, and chairs.\n\nJoin here:\n${inviteUrl}\n`;
-
       try {
-        await transporter.sendMail({
-          from: process.env.SMTP_FROM || smtpUser,
-          to: recipientEmail,
-          subject,
-          text: textBody,
-        });
+        const info = await withTimeout(
+          transporter.sendMail({
+            from: emailCfg.fromAddress || emailCfg.smtpUser,
+            to: recipientEmail,
+            ...(senderEmail ? { replyTo: senderEmail } : {}),
+            subject,
+            text: textBody,
+            html: htmlBody,
+          }),
+          20_000,
+          'SMTP email delivery'
+        );
+        if (Array.isArray(info.accepted) && info.accepted.length === 0) {
+          throw new Error('Recipient address was not accepted by the mail server.');
+        }
       } finally {
         transporter.close();
       }
 
       res.json({
         deliveredVia: 'email',
+        provider: 'smtp',
+        emailConfigured: true,
         inviteUrl,
+        mailtoUrl,
         message: `Invitation email sent to ${recipientEmail}.`,
       });
       return;
@@ -852,12 +1153,21 @@ app.post('/api/invites/send', makeRateLimitMiddleware(invitesLimiter, 'invites_s
 
     res.json({
       deliveredVia: 'link',
+      provider: null,
+      emailConfigured: false,
       inviteUrl,
-      message: `Invite saved for ${recipientEmail}. Copy the invite link below to share right away.`,
+      mailtoUrl,
+      message: `Invite saved for ${recipientEmail}. Automatic inbox sending isn't connected yet—use "Open in email app" to send it now, or add RESEND_API_KEY (or Gmail SMTP credentials) in Settings → Secrets.`,
     });
   } catch (err) {
     logServerError('api/invites/send', err);
-    res.status(500).json({ error: 'Unable to send invitation right now.' });
+    const reason = err instanceof Error ? sanitizeServerString(err.message, 180) : 'Mail server error.';
+    res.status(502).json({
+      error: `Could not deliver the email directly to their inbox (${reason}). You can send it now using "Open in email app" or copy the link below.`,
+      deliveredVia: 'failed',
+      inviteUrl: fallbackInviteUrl,
+      mailtoUrl: fallbackMailtoUrl,
+    });
   }
 });
 
@@ -1061,7 +1371,7 @@ process.on('uncaughtException', (err) => {
 });
 
 async function startServer() {
-  const port = 3000;
+  const port = Number(process.env.PORT) || 3000;
   const isProd = process.env.NODE_ENV === 'production';
   const disableHmr = process.env.DISABLE_HMR === 'true';
   const httpServer = http.createServer(app);

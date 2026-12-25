@@ -22,6 +22,8 @@ interface AuthModalProps {
 function mapFirebaseAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code || '';
   if (code === 'auth/popup-closed-by-user') return 'Sign-in popup closed before finishing. Try again when ready.';
+  if (code === 'auth/popup-blocked') return 'Your browser blocked the sign-in popup. Allow popups for this site in Chrome and try again.';
+  if (code === 'auth/unauthorized-domain') return 'This domain is not yet authorized in Firebase Authentication. Add it under Authorized Domains in Firebase Console, or sign in on the published link.';
   if (code === 'auth/invalid-credential' || code === 'auth/wrong-password') return 'Email or password did not match. Double-check and try again.';
   if (code === 'auth/user-not-found') return 'No account found with that email yet. Switch to Sign up to create one.';
   if (code === 'auth/email-already-in-use') return 'An account already exists with this email. Switch to Log in instead.';

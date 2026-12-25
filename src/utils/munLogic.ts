@@ -55,14 +55,14 @@ export interface DirectoryItem {
   committee: string;
   websiteUrl?: string;
   description?: string;
-  source?: 'google' | 'community';
+  source?: 'google' | 'community' | 'catalog';
 }
 
 export function validateQuestionnaireStep(step: number, draft: QuestionnaireDraft): string | null {
   if (step === 1) {
     const trimmed = draft.name.trim();
     if (trimmed.length < 2) {
-      return 'Give your conference a name (at least 2 characters) so you can spot it in your sidebar.';
+      return 'Give your conference a name (at least 2 characters) so you can spot it in your workspace.';
     }
     if (trimmed.length > 120) {
       return 'Conference name must be 120 characters or fewer.';

@@ -10,7 +10,8 @@ export type SeoRouteKey =
   | 'portfolio'
   | 'workspace'
   | 'analytics'
-  | 'invite';
+  | 'invite'
+  | 'admin';
 
 export interface RouteSeoMeta {
   key: SeoRouteKey;
@@ -142,6 +143,15 @@ export const ROUTE_SEO_LIST: RouteSeoMeta[] = [
     priority: 0,
     changefreq: 'monthly',
   },
+  {
+    key: 'admin',
+    path: '/admin',
+    title: 'Admin Console — Debatably',
+    description: 'Restricted admin management console for Debatably.',
+    indexable: false,
+    priority: 0,
+    changefreq: 'weekly',
+  },
 ];
 
 export const ROUTE_SEO_MAP: Record<SeoRouteKey, RouteSeoMeta> = ROUTE_SEO_LIST.reduce(
@@ -211,18 +221,30 @@ export function resolveSiteOrigin(options: {
   const fromPublic = sanitizeSiteOrigin(options.publicSiteUrl);
   if (fromPublic) return fromPublic;
 
-  const fromApp = sanitizeSiteOrigin(options.appUrl);
-  if (fromApp) return fromApp;
-
-  if (options.requestHost) {
-    const safeHost = options.requestHost.trim().replace(/[^a-zA-Z0-9.\-:]/g, '');
-    if (safeHost) {
-      const proto = options.requestProtocol === 'http' ? 'http' : 'https';
-      return `${proto}://${safeHost}`;
-    }
-  }
-
   return DEFAULT_SITE_ORIGIN;
+}
+
+export function buildPublicInviteUrl(
+  inviteCode: string,
+  conferenceId?: string | null,
+  origin?: string | null
+): string {
+  const base = sanitizeSiteOrigin(origin) || DEFAULT_SITE_ORIGIN;
+  const code = encodeURIComponent(inviteCode || 'mun');
+  if (conferenceId && conferenceId.trim()) {
+    return `${base}/?invite=${code}&conf=${encodeURIComponent(conferenceId.trim())}`;
+  }
+  return `${base}/?invite=${code}`;
+}
+
+export function rewriteUrlToPublicOrigin(rawUrl: string, origin?: string | null): string {
+  const base = sanitizeSiteOrigin(origin) || DEFAULT_SITE_ORIGIN;
+  try {
+    const parsed = new URL(rawUrl);
+    return `${base}${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return rawUrl.startsWith('/') ? `${base}${rawUrl}` : rawUrl;
+  }
 }
 
 function escapeXml(input: string): string {
@@ -279,6 +301,7 @@ export function buildRobotsTxt(origin: string): string {
     'Disallow: /analytics',
     'Disallow: /invite',
     'Disallow: /portfolio',
+    'Disallow: /admin',
     '',
     `Sitemap: ${base}/sitemap.xml`,
     '',

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Menu, X, PanelLeft } from 'lucide-react';
+import { Menu, X, Crown, ShieldCheck } from 'lucide-react';
 import { LogoMark } from './LogoMark';
 
 export type AppRoute =
@@ -14,16 +14,20 @@ export type AppRoute =
   | 'analytics'
   | 'invite'
   | 'feedback'
-  | 'legal';
+  | 'legal'
+  | 'admin';
 
 interface NavbarProps {
   currentRoute: AppRoute;
   onNavigate: (route: AppRoute) => void;
   userDisplayName: string | null;
+  isAdmin?: boolean;
+  isPremium?: boolean;
   onOpenAuth: (mode: 'login' | 'signup') => void;
   onSignOut: () => void;
-  onOpenSidebar: () => void;
 }
+
+const PREMIUM_NAV_ROUTES = new Set<AppRoute>(['portfolio', 'resources', 'floor']);
 
 const NAV_ITEMS: Array<{ route: AppRoute; label: string }> = [
   { route: 'about', label: 'About Us' },
@@ -42,9 +46,10 @@ export function Navbar({
   currentRoute,
   onNavigate,
   userDisplayName,
+  isAdmin = false,
+  isPremium = false,
   onOpenAuth,
   onSignOut,
-  onOpenSidebar,
 }: NavbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
@@ -80,7 +85,7 @@ export function Navbar({
   return (
     <header className="relative z-30 border-b border-[#181622]/12 bg-white/82 text-[#181622] backdrop-blur-md">
       <div className="max-w-[1280px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 lg:gap-5">
-        {/* Zone 1: Brand Wordmark + Signed-in Top-Left Sidebar Toggle right beside logo */}
+        {/* Zone 1: Brand Wordmark */}
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
@@ -92,40 +97,45 @@ export function Navbar({
               Debatably
             </span>
           </button>
-
-          {userDisplayName && (
-            <button
-              type="button"
-              onClick={onOpenSidebar}
-              aria-label="Open projects sidebar"
-              title="Projects & pages sidebar"
-              className="w-9 h-9 rounded-lg flex items-center justify-center bg-white text-[#181622] border border-[#181622]/20 hover:bg-[#F2F1F6] hover:border-[#181622]/35 transition-colors shrink-0 cursor-pointer"
-            >
-              <PanelLeft className="w-[18px] h-[18px]" />
-            </button>
-          )}
         </div>
 
         {/* Zone 2: Concise navigation links — monochrome white text in black on hover/click/active */}
         <nav aria-label="Main navigation" className="hidden xl:flex items-center gap-0.5">
           {NAV_ITEMS.map((item) => {
             const active = currentRoute === item.route;
+            const showCrown = !isPremium && PREMIUM_NAV_ROUTES.has(item.route);
             return (
               <button
                 key={item.route}
                 type="button"
                 onClick={() => handleGo(item.route)}
                 aria-current={active ? 'page' : undefined}
-                className={`whitespace-nowrap shrink-0 text-[13px] font-semibold px-2 py-1.5 rounded-full transition-colors duration-150 cursor-pointer ${
+                className={`whitespace-nowrap shrink-0 text-[13px] font-semibold px-2 py-1.5 rounded-full transition-colors duration-150 cursor-pointer inline-flex items-center gap-1 ${
                   active
                     ? 'bg-[#111018] text-white'
                     : 'text-[#181622] hover:bg-[#111018] hover:text-white active:bg-[#111018] active:text-white'
                 }`}
               >
-                {item.label}
+                <span>{item.label}</span>
+                {showCrown && <Crown className="w-3 h-3 text-[#C98A1A]" aria-label="Premium" />}
               </button>
             );
           })}
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => handleGo('admin')}
+              aria-current={currentRoute === 'admin' ? 'page' : undefined}
+              className={`whitespace-nowrap shrink-0 text-[13px] font-bold px-2.5 py-1.5 rounded-full transition-colors duration-150 cursor-pointer inline-flex items-center gap-1 ${
+                currentRoute === 'admin'
+                  ? 'bg-[#2D72D2] text-white'
+                  : 'bg-[#111018] text-[#F6C86E] hover:bg-[#2D72D2] hover:text-white'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Admin</span>
+            </button>
+          )}
         </nav>
 
         {/* Zone 3: Actions + original top-right three-line More dropdown toggle */}
@@ -187,6 +197,7 @@ export function Navbar({
                 <div className="space-y-1">
                   {NAV_ITEMS.map((item) => {
                     const active = currentRoute === item.route;
+                    const showCrown = !isPremium && PREMIUM_NAV_ROUTES.has(item.route);
                     return (
                       <button
                         key={item.route}
@@ -194,16 +205,33 @@ export function Navbar({
                         role="menuitem"
                         onClick={() => handleGo(item.route)}
                         aria-current={active ? 'page' : undefined}
-                        className={`w-full text-left px-3.5 py-2.5 rounded-[12px] text-[14.5px] font-semibold transition-colors duration-150 cursor-pointer ${
+                        className={`w-full text-left px-3.5 py-2.5 rounded-[12px] text-[14.5px] font-semibold transition-colors duration-150 cursor-pointer flex items-center justify-between ${
                           active
                             ? 'bg-[#111018] text-white'
                             : 'bg-white text-[#181622] hover:bg-[#111018] hover:text-white active:bg-[#111018] active:text-white focus-visible:bg-[#111018] focus-visible:text-white'
                         }`}
                       >
-                        {item.label}
+                        <span>{item.label}</span>
+                        {showCrown && <Crown className="w-3.5 h-3.5 text-[#C98A1A]" />}
                       </button>
                     );
                   })}
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleGo('admin')}
+                      aria-current={currentRoute === 'admin' ? 'page' : undefined}
+                      className={`w-full text-left px-3.5 py-2.5 rounded-[12px] text-[14.5px] font-bold transition-colors duration-150 cursor-pointer flex items-center gap-2 ${
+                        currentRoute === 'admin'
+                          ? 'bg-[#2D72D2] text-white'
+                          : 'bg-[#111018] text-[#F6C86E] hover:bg-[#2D72D2] hover:text-white'
+                      }`}
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>Admin Console</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"

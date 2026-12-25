@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { ExternalLink, MessageSquare, UserPlus, Check, Search, Loader2, Trash2, Users } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ExternalLink, MessageSquare, UserPlus, Check, Search, Loader2, Trash2, Users, Crown, Sparkles } from 'lucide-react';
 import {
   collection,
   query,
@@ -16,17 +16,33 @@ import {
 } from 'firebase/firestore';
 import { db, logFirestoreError, OperationType } from '../firebase';
 import { SEED_COMMUNITY_MEMBERS, type SeedCommunityMember } from '../data/seedData';
-import { sanitizeExternalUrl } from '../utils/munLogic';
+import { sanitizeExternalUrl, type ConferenceSummary } from '../utils/munLogic';
+import {
+  buildPersonalizedMessageTemplates,
+  scoreCommunityMatches,
+} from '../utils/tierAccess';
 import { ReturnToHomeArrow } from './ReturnToHomeArrow';
+import { PremiumBadge } from './PremiumGate';
 
 interface CommunityViewProps {
   userUid: string | null;
   userDisplayName: string;
+  userConferences?: ConferenceSummary[];
+  isPremium?: boolean;
+  onRequireUpgrade?: (featureName: string) => void;
   onRequireAuth: () => void;
   onReturnHome?: () => void;
 }
 
-export function CommunityView({ userUid, userDisplayName, onRequireAuth, onReturnHome }: CommunityViewProps) {
+export function CommunityView({
+  userUid,
+  userDisplayName,
+  userConferences = [],
+  isPremium = false,
+  onRequireUpgrade,
+  onRequireAuth,
+  onReturnHome,
+}: CommunityViewProps) {
   const [members, setMembers] = useState<SeedCommunityMember[]>(SEED_COMMUNITY_MEMBERS);
   const [connectedUids, setConnectedUids] = useState<Record<string, string>>({});
   const [searchQuery, setSearchQuery] = useState('');
@@ -154,6 +170,32 @@ export function CommunityView({ userUid, userDisplayName, onRequireAuth, onRetur
     if (!q) return true;
     return `${m.displayName} ${m.school} ${m.roleFocus} ${m.bio}`.toLowerCase().includes(q);
   });
+
+  const bestMatches = useMemo(
+    () =>
+      scoreCommunityMatches({
+        viewerUid: userUid,
+        viewerRoleFocus: hasOwnProfile ? myRoleFocus : null,
+        viewerSchool: hasOwnProfile ? mySchool : null,
+        viewerBio: hasOwnProfile ? myBio : null,
+        viewerConferences: userConferences,
+        candidates: members,
+        connectedUids,
+      }).slice(0, 4),
+    [userUid, hasOwnProfile, myRoleFocus, mySchool, myBio, userConferences, members, connectedUids]
+  );
+
+  const personalizedTemplates = useMemo(
+    () =>
+      messagingTarget
+        ? buildPersonalizedMessageTemplates({
+            recipient: messagingTarget,
+            senderName: userDisplayName || 'Debater',
+            senderConferences: userConferences,
+          })
+        : [],
+    [messagingTarget, userDisplayName, userConferences]
+  );
 
   const handleConnect = async (member: SeedCommunityMember) => {
     if (!userUid) {
@@ -435,6 +477,101 @@ export function CommunityView({ userUid, userDisplayName, onRequireAuth, onRetur
         </form>
       )}
 
+      {/* Premium: Best Fits & Matches (LinkedIn-style peer recommendations) */}
+      {isPremium ? (
+        <section className="rounded-[22px] bg-white/95 border border-[#181622]/15 p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[#835FD6]" />
+                <h2 className="text-xl font-bold text-[#111018]">Best Fits &amp; Matches</h2>
+                <PremiumBadge label="Premium" compact />
+              </div>
+              <p className="text-sm text-[#514B6B] mt-0.5">
+                Recommended peers based on your seat focus, committees, circuit, and experience.
+              </p>
+            </div>
+          </div>
+          {bestMatches.length === 0 ? (
+            <p className="text-sm text-[#514B6B]">
+              As more members publish profiles on Debatably, your highest-fit recommendations will appear here automatically.
+            </p>
+          ) : (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              {bestMatches.map((match) => (
+                <div
+                  key={match.member.id}
+                  className="rounded-[16px] bg-[#FAF7FC] border border-[#DDD6E8] p-4 flex flex-col justify-between space-y-3"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#2D72D2] tabular-nums">
+                        {match.score}% match
+                      </span>
+                      <span className="text-[11px] font-semibold text-[#514B6B]">
+                        {match.member.roleFocus}
+                      </span>
+                    </div>
+                    <h3 className="font-bold text-[15.5px] text-[#111018] mt-1 truncate">
+                      {match.member.displayName}
+                    </h3>
+                    <p className="text-xs text-[#514B6B] truncate">{match.member.school}</p>
+                    <ul className="mt-2 space-y-1 text-[11.5px] text-[#344054]">
+                      {match.reasons.map((r) => (
+                        <li key={r} className="truncate">· {r}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div className="flex items-center gap-2 pt-2 border-t border-[#E1E5EC]">
+                    <button
+                      type="button"
+                      onClick={() => handleConnect(match.member)}
+                      className="flex-1 rounded-full bg-[#2D72D2] hover:bg-[#1E5BB8] text-white text-xs font-semibold py-1.5"
+                    >
+                      Connect
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!userUid) {
+                          onRequireAuth();
+                          return;
+                        }
+                        setMessagingTarget(match.member);
+                      }}
+                      className="rounded-full border border-[#D4CCE2] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#181622]"
+                    >
+                      Intro
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : (
+        <section className="rounded-[20px] bg-white/92 border border-[#181622]/15 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Crown className="w-4 h-4 text-[#C98A1A]" />
+              <h2 className="text-lg font-bold text-[#111018]">Best Fits, Matches &amp; Personalized Messages</h2>
+              <PremiumBadge label="Premium" compact />
+            </div>
+            <p className="text-sm text-[#514B6B]">
+              Unlock LinkedIn-style delegate/chair/OC recommendations and tailored outreach messages. Standard browsing, connecting, and messaging stay free.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onRequireUpgrade?.('Best Fits & Personalized Messages')}
+            className="cta-lift rounded-full bg-[#111018] hover:bg-[#2D72D2] text-white font-semibold px-5 py-2.5 text-sm inline-flex items-center gap-2 whitespace-nowrap self-start"
+          >
+            <Crown className="w-4 h-4 text-[#F6C86E]" />
+            <span>Unlock Matches</span>
+          </button>
+        </section>
+      )}
+
       {/* Search bar */}
       <div className="relative max-w-md">
         <Search className="w-5 h-5 text-[#514B6B] absolute left-4 top-1/2 -translate-y-1/2" />
@@ -605,6 +742,41 @@ export function CommunityView({ userUid, userDisplayName, onRequireAuth, onRetur
             <h2 id="dm-title" className="text-xl font-bold text-[#231F35]">
               Message {messagingTarget.displayName}
             </h2>
+            {isPremium ? (
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-[#514B6B] flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[#835FD6]" />
+                  <span>Personalized openers (click to insert)</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {personalizedTemplates.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => setMessageText(tpl.body)}
+                      className="rounded-full border border-[#D4CCE2] bg-[#FAF7FC] hover:bg-[#111018] hover:text-white px-3 py-1 text-xs font-semibold text-[#181622] transition-colors"
+                    >
+                      {tpl.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-[12px] bg-[#FAF7FC] border border-[#DDD6E8] px-3 py-2 flex items-center justify-between gap-2 text-xs text-[#514B6B]">
+                <span>Want personalized intro templates?</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMessagingTarget(null);
+                    onRequireUpgrade?.('Personalized Community Messages');
+                  }}
+                  className="font-bold text-[#111018] hover:text-[#2D72D2] inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Crown className="w-3 h-3 text-[#C98A1A]" />
+                  <span>Premium</span>
+                </button>
+              </div>
+            )}
             <textarea
               rows={4}
               required

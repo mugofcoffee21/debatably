@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Globe, Plus, ExternalLink, Loader2, AlertCircle, Trash2, SlidersHorizontal, ArrowDownCircle } from 'lucide-react';
+import { Globe, Plus, ExternalLink, Loader2, AlertCircle, Trash2, SlidersHorizontal, ArrowDownCircle, Crown } from 'lucide-react';
 import {
   collection,
   query,
@@ -30,6 +30,8 @@ interface OwnedDirectoryItem extends DirectoryItem {
 interface DirectoryViewProps {
   userUid: string | null;
   userConferences?: ConferenceSummary[];
+  isPremium?: boolean;
+  onRequireUpgrade?: (featureName: string) => void;
   onRequireAuth: () => void;
   onReturnHome?: () => void;
 }
@@ -37,6 +39,8 @@ interface DirectoryViewProps {
 export function DirectoryView({
   userUid,
   userConferences = [],
+  isPremium = false,
+  onRequireUpgrade,
   onRequireAuth,
   onReturnHome,
 }: DirectoryViewProps) {
@@ -51,8 +55,10 @@ export function DirectoryView({
 
   const [searchingGoogle, setSearchingGoogle] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadBatch, setLoadBatch] = useState(0);
   const [hasMore, setHasMore] = useState(true);
   const [lastMode, setLastMode] = useState<'google' | 'catalog' | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
 
   // Submit form state
@@ -118,6 +124,8 @@ export function DirectoryView({
     return Array.from(set);
   }, [userConferences]);
 
+  const effectivePersonalized = isPremium && personalized;
+
   const combinedList = useMemo(
     () =>
       sortDirectoryConferences(
@@ -127,7 +135,7 @@ export function DirectoryView({
         committeeFilter,
         {
           indiaFirst: true,
-          personalized,
+          personalized: effectivePersonalized,
           preferredCommittees,
           preferredLocalities,
         }
@@ -138,19 +146,35 @@ export function DirectoryView({
       sortBy,
       localityFilter,
       committeeFilter,
-      personalized,
+      effectivePersonalized,
       preferredCommittees,
       preferredLocalities,
     ]
   );
 
+  const normalizeConfName = (raw: string) =>
+    raw
+      .toLowerCase()
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\b20\d{2}\b/g, ' ')
+      .replace(/\b(model united nations|mun)\b/g, 'mun')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+
   const fetchBatch = async (append: boolean) => {
     if (append) setLoadingMore(true);
     else setSearchingGoogle(true);
     setSearchError(null);
+    setStatusNotice(null);
+
+    const nextBatch = append ? loadBatch + 1 : 0;
 
     try {
-      const excludeNames = append ? googleConfs.map((c) => c.name) : [];
+      const existingList = [...communityConfs, ...googleConfs];
+      const excludeNames = append ? existingList.map((c) => c.name).filter(Boolean).slice(-150) : [];
+      const excludeUrls = append
+        ? existingList.map((c) => c.websiteUrl || '').filter(Boolean).slice(-150)
+        : [];
       const res = await fetchWithTimeout(
         '/api/conferences/discover',
         {
@@ -159,51 +183,98 @@ export function DirectoryView({
           body: JSON.stringify({
             locality: localityFilter,
             committee: committeeFilter,
-            personalized,
+            personalized: effectivePersonalized,
+            batch: nextBatch,
             excludeNames,
-            limit: append ? 8 : 12,
+            excludeUrls,
+            limit: append ? 8 : 10,
           }),
         },
-        30_000
+        50_000
       );
       const data = (await res.json().catch(() => ({}))) as {
-        conferences?: Array<Omit<DirectoryItem, 'id'>>;
+        conferences?: Array<Omit<DirectoryItem, 'id'> & { source?: 'google' | 'catalog' }>;
         citations?: Array<{ url: string; title?: string }>;
         mode?: 'google' | 'catalog';
+        liveCount?: number;
+        catalogCount?: number;
         hasMore?: boolean;
+        notice?: string;
         error?: string;
       };
       if (!res.ok) {
-        throw new Error(data.error || 'Could not refresh conference listings right now.');
+        throw new Error(data.error || 'Could not pull conferences from Google right now.');
       }
       const incoming = Array.isArray(data.conferences) ? data.conferences : [];
       if (incoming.length > 0) {
         const mapped: DirectoryItem[] = incoming.map((c, idx) => ({
           ...c,
           id: `disc-${Date.now()}-${idx}-${c.name.slice(0, 8).replace(/\s+/g, '')}`,
-          source: 'google',
+          source: c.source === 'catalog' || data.mode === 'catalog' ? 'catalog' : 'google',
         }));
         if (append) {
-          setGoogleConfs((prev) => {
-            const seen = new Set(prev.map((p) => p.name.trim().toLowerCase()));
-            const uniqueNew = mapped.filter((m) => !seen.has(m.name.trim().toLowerCase()));
-            return [...prev, ...uniqueNew];
+          const seenRaw = new Set(googleConfs.map((p) => p.name.trim().toLowerCase()));
+          const seenNorm = new Set(googleConfs.map((p) => normalizeConfName(p.name)).filter(Boolean));
+          const uniqueNew = mapped.filter((m) => {
+            const rawKey = m.name.trim().toLowerCase();
+            const normKey = normalizeConfName(m.name);
+            if (seenRaw.has(rawKey)) return false;
+            if (normKey && seenNorm.has(normKey)) return false;
+            seenRaw.add(rawKey);
+            if (normKey) seenNorm.add(normKey);
+            return true;
           });
+          setGoogleConfs((prev) => {
+            const prevRaw = new Set(prev.map((p) => p.name.trim().toLowerCase()));
+            const prevNorm = new Set(prev.map((p) => normalizeConfName(p.name)).filter(Boolean));
+            const toAdd = uniqueNew.filter((m) => {
+              const rawKey = m.name.trim().toLowerCase();
+              const normKey = normalizeConfName(m.name);
+              if (prevRaw.has(rawKey)) return false;
+              if (normKey && prevNorm.has(normKey)) return false;
+              return true;
+            });
+            return [...prev, ...toAdd];
+          });
+          if (data.notice) {
+            setStatusNotice(data.notice);
+          } else if (uniqueNew.length > 0) {
+            setStatusNotice(
+              data.mode === 'google'
+                ? `Added ${uniqueNew.length} new conference${uniqueNew.length === 1 ? '' : 's'} live from Google Search.`
+                : `Added ${uniqueNew.length} conference${uniqueNew.length === 1 ? '' : 's'} from the curated catalog.`
+            );
+          }
         } else {
           setGoogleConfs((prev) => {
-            const seen = new Set(mapped.map((m) => m.name.trim().toLowerCase()));
-            const keepPrev = prev.filter((p) => !seen.has(p.name.trim().toLowerCase()));
+            const seenNorm = new Set(mapped.map((m) => normalizeConfName(m.name)).filter(Boolean));
+            const keepPrev = prev.filter((p) => !seenNorm.has(normalizeConfName(p.name)));
             return [...mapped, ...keepPrev];
           });
+          if (data.notice) setStatusNotice(data.notice);
         }
+      } else if (data.notice) {
+        setStatusNotice(data.notice);
       }
+
       if (Array.isArray(data.citations) && data.citations.length > 0) {
-        setCitations(data.citations);
+        setCitations((prev) => {
+          const merged = append ? [...prev] : [];
+          const seen = new Set(merged.map((c) => c.url.toLowerCase()));
+          for (const cite of data.citations!) {
+            if (cite.url && !seen.has(cite.url.toLowerCase())) {
+              seen.add(cite.url.toLowerCase());
+              merged.push(cite);
+            }
+          }
+          return merged.slice(0, 18);
+        });
       }
       if (data.mode) setLastMode(data.mode);
+      setLoadBatch(nextBatch);
       if (typeof data.hasMore === 'boolean') setHasMore(data.hasMore);
     } catch (err) {
-      setSearchError(err instanceof Error ? err.message : 'Conference refresh failed. Please try again.');
+      setSearchError(err instanceof Error ? err.message : 'Conference search failed. Please try again.');
     } finally {
       setSearchingGoogle(false);
       setLoadingMore(false);
@@ -299,16 +370,23 @@ export function DirectoryView({
         <div className="flex flex-wrap gap-2.5">
           <button
             type="button"
-            aria-pressed={personalized}
-            onClick={() => setPersonalized((prev) => !prev)}
+            aria-pressed={effectivePersonalized}
+            onClick={() => {
+              if (!isPremium) {
+                onRequireUpgrade?.('Personalized Directory Sorting');
+                return;
+              }
+              setPersonalized((prev) => !prev);
+            }}
             className={`cta-lift rounded-full px-5 py-2.5 text-[15px] font-semibold border inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors ${
-              personalized
+              effectivePersonalized
                 ? 'bg-[#111018] text-white border-[#111018]'
                 : 'bg-white text-[#181622] border-[#181622]/25 hover:bg-[#111018] hover:text-white hover:border-[#111018]'
             }`}
           >
-            <SlidersHorizontal className={`w-4 h-4 ${personalized ? 'text-[#C4B5FD]' : 'text-[#835FD6]'}`} />
-            <span>Personalized{personalized ? ' On' : ''}</span>
+            <SlidersHorizontal className={`w-4 h-4 ${effectivePersonalized ? 'text-[#C4B5FD]' : 'text-[#835FD6]'}`} />
+            <span>Personalized{effectivePersonalized ? ' On' : ''}</span>
+            {!isPremium && <Crown className="w-3.5 h-3.5 text-[#C98A1A]" />}
           </button>
           <button
             type="button"
@@ -334,7 +412,7 @@ export function DirectoryView({
         </div>
       </div>
 
-      {personalized && (
+      {effectivePersonalized && (
         <div className="rounded-[14px] bg-white border border-[#111018] px-4 py-3 text-[14.5px] text-[#181622]">
           <span className="font-bold">Personalized sorting active:</span>{' '}
           prioritizing India circuits
@@ -512,11 +590,12 @@ export function DirectoryView({
         <span className="font-semibold text-[#181622] tabular-nums">
           Showing {combinedList.length} conferences
         </span>
-        {lastMode && (
+        {(statusNotice || lastMode) && (
           <span>
-            {lastMode === 'google'
-              ? 'Updated with live Google Search listings'
-              : 'Loaded from verified India-first MUN catalog'}
+            {statusNotice ||
+              (lastMode === 'google'
+                ? 'Updated with live Google Search listings'
+                : 'Loaded from verified India-first MUN catalog')}
           </span>
         )}
       </div>
@@ -555,10 +634,18 @@ export function DirectoryView({
                   <div className="text-sm text-[#3B3552] flex flex-wrap items-center gap-1.5">
                     <span
                       className={`font-bold ${
-                        item.source === 'community' ? 'text-[#4E2F9A]' : 'text-[#184488]'
+                        item.source === 'community'
+                          ? 'text-[#4E2F9A]'
+                          : item.source === 'google'
+                            ? 'text-[#1E7A58]'
+                            : 'text-[#184488]'
                       }`}
                     >
-                      {item.source === 'community' ? 'Community shared' : 'Directory listing'}
+                      {item.source === 'community'
+                        ? 'Community shared'
+                        : item.source === 'google'
+                          ? 'Google Search'
+                          : 'Directory listing'}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span
@@ -613,7 +700,7 @@ export function DirectoryView({
         </div>
       )}
 
-      {/* Endless Load More */}
+      {/* Endless Load More from Google */}
       <div className="flex flex-col items-center justify-center gap-2 pt-2">
         <button
           type="button"
@@ -626,15 +713,24 @@ export function DirectoryView({
           ) : (
             <ArrowDownCircle className="w-4 h-4" />
           )}
-          <span>{loadingMore ? 'Loading more conferences…' : hasMore ? 'Load more conferences' : 'Search for more conferences'}</span>
+          <span>
+            {loadingMore
+              ? 'Searching Google for more conferences…'
+              : hasMore
+                ? 'Load more from Google'
+                : 'Search Google for more conferences'}
+          </span>
         </button>
+        {statusNotice && (
+          <p className="text-xs text-[#3B3552] text-center max-w-[520px]">{statusNotice}</p>
+        )}
       </div>
 
       {citations.length > 0 && (
         <div className="rounded-[16px] bg-white border border-[#181622]/15 p-5">
           <h3 className="text-sm font-bold text-[#181622] mb-2">Google Search sources</h3>
           <ul className="flex flex-wrap gap-4 text-sm">
-            {citations.slice(0, 6).map((c) => {
+            {citations.slice(0, 12).map((c) => {
               const safeUrl = sanitizeExternalUrl(c.url);
               if (!safeUrl) return null;
               return (

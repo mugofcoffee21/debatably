@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /workspace
+Disallow: /analytics
+Disallow: /invite
+Disallow: /portfolio
+Disallow: /admin
+
+Sitemap: https://debatably.pages.dev/sitemap.xml

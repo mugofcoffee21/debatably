@@ -152,7 +152,7 @@ export function NewConferenceWizard({ defaultDisplayName, onCancel, onSubmit }: 
               <div>
                 <h1 className="text-3xl font-bold text-[#231F35]">What’s the conference called?</h1>
                 <p className="mt-1.5 text-[16px] text-[#514B6B]">
-                  Give it the name on your placard or schedule so it’s easy to find in your sidebar.
+                  Give it the name on your placard or schedule so it’s easy to find in your workspace.
                 </p>
               </div>
               <div>

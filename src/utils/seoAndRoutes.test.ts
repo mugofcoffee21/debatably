@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildPublicInviteUrl,
   buildRobotsTxt,
   buildSitemapXml,
   getRoutePath,
   injectHeadSeoMeta,
   parseRouteFromLocation,
   resolveSiteOrigin,
+  rewriteUrlToPublicOrigin,
   ROUTE_SEO_LIST,
 } from './seoAndRoutes';
 
@@ -51,7 +53,7 @@ test('buildRobotsTxt blocks private app paths and /api/ and links to sitemap.xml
   assert.ok(txt.includes('Sitemap: https://live.example.com/sitemap.xml'));
 });
 
-test('resolveSiteOrigin prefers PUBLIC_SITE_URL, then APP_URL, then request host, then default', () => {
+test('resolveSiteOrigin prefers PUBLIC_SITE_URL and otherwise defaults to debatably.pages.dev', () => {
   assert.equal(
     resolveSiteOrigin({
       publicSiteUrl: 'https://debatably.org/',
@@ -63,10 +65,10 @@ test('resolveSiteOrigin prefers PUBLIC_SITE_URL, then APP_URL, then request host
   assert.equal(
     resolveSiteOrigin({
       publicSiteUrl: '',
-      appUrl: 'https://ais.run.app/app',
+      appUrl: 'https://ais-dev-example.run.app',
       requestHost: 'localhost:3000',
     }),
-    'https://ais.run.app'
+    'https://debatably.pages.dev'
   );
   assert.equal(
     resolveSiteOrigin({
@@ -75,7 +77,15 @@ test('resolveSiteOrigin prefers PUBLIC_SITE_URL, then APP_URL, then request host
       requestProtocol: 'http',
       requestHost: 'localhost:3000',
     }),
-    'http://localhost:3000'
+    'https://debatably.pages.dev'
+  );
+  assert.equal(
+    buildPublicInviteUrl('db_abc123', 'conf-1'),
+    'https://debatably.pages.dev/?invite=db_abc123&conf=conf-1'
+  );
+  assert.equal(
+    rewriteUrlToPublicOrigin('https://ais-dev-xyz.run.app/?invite=db_abc123&conf=conf-1'),
+    'https://debatably.pages.dev/?invite=db_abc123&conf=conf-1'
   );
 });
 

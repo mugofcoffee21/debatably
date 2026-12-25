@@ -1,4 +1,4 @@
-import type { PublicResource, ResourceCategory } from './src/utils/resourcesLogic';
+import type { PublicResource, ResourceCategory } from './src/utils/resourcesLogic.ts';
 
 /**
  * Curated index of verified, permanent public official archives, UN library portals,

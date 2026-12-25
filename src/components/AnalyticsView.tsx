@@ -1,11 +1,14 @@
 import { useMemo, useState } from 'react';
-import { BarChart3, CheckSquare, Square, Loader2, AlertCircle } from 'lucide-react';
+import { BarChart3, CheckSquare, Square, Loader2, AlertCircle, Crown } from 'lucide-react';
 import { buildAnalyticsSeries, type ConferenceSummary } from '../utils/munLogic';
 import { fetchWithTimeout } from '../utils/securityAndBackup';
 import { ReturnToHomeArrow } from './ReturnToHomeArrow';
+import { PremiumBadge } from './PremiumGate';
 
 interface AnalyticsViewProps {
   conferences: ConferenceSummary[];
+  isPremium?: boolean;
+  onRequireUpgrade?: (featureName: string) => void;
   onGoToWorkspace: () => void;
   onReturnHome?: () => void;
 }
@@ -20,16 +23,27 @@ interface AiAnalysisResult {
 
 const PIE_COLORS = ['#2D72D2', '#111018', '#64748B'];
 
-export function AnalyticsView({ conferences, onGoToWorkspace, onReturnHome }: AnalyticsViewProps) {
-  const [selectedIds, setSelectedIds] = useState<string[]>(() => conferences.map((c) => c.id));
+export function AnalyticsView({
+  conferences,
+  isPremium = false,
+  onRequireUpgrade,
+  onGoToWorkspace,
+  onReturnHome,
+}: AnalyticsViewProps) {
+  const [selectedIds, setSelectedIds] = useState<string[]>(() =>
+    isPremium ? conferences.map((c) => c.id) : conferences.slice(0, 1).map((c) => c.id)
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<AiAnalysisResult | null>(null);
 
   const effectiveSelected = useMemo(() => {
     const valid = selectedIds.filter((id) => conferences.some((c) => c.id === id));
+    if (!isPremium) {
+      return valid.length > 0 ? [valid[0]] : conferences.slice(0, 1).map((c) => c.id);
+    }
     return valid.length > 0 ? valid : conferences.map((c) => c.id);
-  }, [selectedIds, conferences]);
+  }, [selectedIds, conferences, isPremium]);
 
   const selectedConfs = useMemo(
     () => conferences.filter((c) => effectiveSelected.includes(c.id)),
@@ -42,6 +56,10 @@ export function AnalyticsView({ conferences, onGoToWorkspace, onReturnHome }: An
   );
 
   const toggleConf = (id: string) => {
+    if (!isPremium) {
+      setSelectedIds([id]);
+      return;
+    }
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
@@ -165,8 +183,34 @@ export function AnalyticsView({ conferences, onGoToWorkspace, onReturnHome }: An
       ) : (
         <>
           {/* Conference Selector */}
-          <div className="rounded-[20px] bg-[#FAF7FC] border border-[#DDD6E8] p-6">
-            <h2 className="text-lg font-bold text-[#231F35] mb-3">Select conferences to include</h2>
+          <div className="rounded-[20px] bg-[#FAF7FC] border border-[#DDD6E8] p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-[#231F35]">
+                  {isPremium ? 'Select conferences to compare' : 'Select 1 conference to analyze'}
+                </h2>
+                {!isPremium && (
+                  <p className="text-sm text-[#514B6B] mt-0.5">
+                    Free plan analyzes 1 MUN performance at a time. Upgrade to Premium to compare multiple conferences together.
+                  </p>
+                )}
+              </div>
+              {!isPremium && (
+                <button
+                  type="button"
+                  onClick={() => onRequireUpgrade?.('Multi-Conference Analytics')}
+                  className="cta-lift rounded-full bg-[#111018] hover:bg-[#2D72D2] text-white font-semibold px-4 py-2 text-xs inline-flex items-center gap-1.5 self-start whitespace-nowrap"
+                >
+                  <Crown className="w-3.5 h-3.5 text-[#F6C86E]" />
+                  <span>Unlock Multi-Conference</span>
+                </button>
+              )}
+            </div>
+            {isPremium && (
+              <div className="inline-flex items-center gap-2">
+                <PremiumBadge label="Multi-Conference Unlocked" compact />
+              </div>
+            )}
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {conferences.map((conf, idx) => {
                 const checked = effectiveSelected.includes(conf.id);

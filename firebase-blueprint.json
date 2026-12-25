@@ -239,6 +239,35 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "title", "category", "conferenceName", "dateIso", "role", "createdAt", "updatedAt"]
+    },
+    "UserEntitlement": {
+      "title": "UserEntitlement",
+      "description": "Admin-managed Free or Premium tier entitlement for zero-billing access control.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "plan": { "type": "string", "enum": ["free", "premium"] },
+        "grantedBy": { "type": "string", "maxLength": 200 },
+        "note": { "type": "string", "maxLength": 400 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "plan", "grantedBy", "updatedAt"]
+    },
+    "PremiumRequest": {
+      "title": "PremiumRequest",
+      "description": "User request for manual Premium access approval without automated billing.",
+      "type": "object",
+      "properties": {
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterEmail": { "type": "string", "maxLength": 200 },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "note": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["pending", "approved", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requesterUid", "requesterName", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -292,11 +321,19 @@
     },
     "/feedback/{feedbackId}": {
       "schema": { "$ref": "#/entities/FeedbackSubmission" },
-      "description": "User-submitted feedback strictly readable only by the author."
+      "description": "User-submitted feedback strictly readable only by the author and admin."
     },
     "/portfolioEntries/{entryId}": {
       "schema": { "$ref": "#/entities/PortfolioEntry" },
       "description": "Private owner-only portfolio achievements, mentions, papers, appreciations, links, and leads."
+    },
+    "/userEntitlements/{userId}": {
+      "schema": { "$ref": "#/entities/UserEntitlement" },
+      "description": "Admin-only Premium/Free entitlement grants per user UID."
+    },
+    "/premiumRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PremiumRequest" },
+      "description": "Requests for manual Premium unlock reviewed by the admin account."
     }
   }
 }

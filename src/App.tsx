@@ -26,7 +26,6 @@ import {
   refreshCurrentUser,
 } from './firebase';
 import { Navbar, type AppRoute } from './components/Navbar';
-import { AppSidebar } from './components/AppSidebar';
 import { AboutUsView } from './components/AboutUsView';
 import { HomePage } from './components/HomePage';
 import { AuthModal } from './components/AuthModal';
@@ -41,6 +40,8 @@ import { FeedbackView } from './components/FeedbackView';
 import { LegalView, type LegalTab } from './components/LegalView';
 import { PortfolioView } from './components/PortfolioView';
 import { ResourcesView } from './components/ResourcesView';
+import { AdminConsoleView } from './components/AdminConsoleView';
+import { PremiumLockCard, PremiumUpgradeModal } from './components/PremiumGate';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { GlobalCursorSpotlight } from './components/GlobalCursorSpotlight';
 import { IntroSplitSplash } from './components/IntroSplitSplash';
@@ -49,8 +50,10 @@ import {
   type QuestionnaireDraft,
   type ConferenceSummary,
 } from './utils/munLogic';
+import { resolveAccessTier, type AccessPlan } from './utils/tierAccess';
 import type { ConferenceBackupRecord } from './utils/securityAndBackup';
 import {
+  DEFAULT_SITE_ORIGIN,
   getRoutePath,
   parseRouteFromLocation,
   ROUTE_SEO_MAP,
@@ -107,7 +110,7 @@ function syncHeadMetaForRoute(route: AppRoute) {
     if (el) el.setAttribute(attr, value);
   };
 
-  const origin = window.location.origin;
+  const origin = DEFAULT_SITE_ORIGIN;
   const canonicalUrl = meta.path === '/' ? `${origin}/` : `${origin}${meta.path}`;
 
   setMetaAttr('meta[name="description"]', 'content', meta.description);
@@ -154,7 +157,15 @@ function DebatablyShell() {
   const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
   const [legalInitialTab, setLegalInitialTab] = useState<LegalTab>('terms');
   const [cookieSettingsOpen, setCookieSettingsOpen] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [entitlementPlan, setEntitlementPlan] = useState<AccessPlan | null>(null);
+  const [upgradeModalFeature, setUpgradeModalFeature] = useState<string | null>(null);
+
+  const accessTier = resolveAccessTier({
+    email: user?.email,
+    emailVerified: user?.emailVerified,
+    entitlementPlan,
+  });
+  const { isAdmin, isPremium } = accessTier;
 
   const needsEmailVerification = Boolean(
     user &&
@@ -218,6 +229,29 @@ function DebatablyShell() {
     });
     return unsub;
   }, []);
+
+  // Subscribe to user's admin-managed Free/Premium entitlement (zero-billing access model)
+  useEffect(() => {
+    if (!authReady || !user) {
+      setEntitlementPlan(null);
+      return;
+    }
+    const entRef = doc(db, 'userEntitlements', user.uid);
+    const unsub = onSnapshot(
+      entRef,
+      (snap) => {
+        if (!snap.exists()) {
+          setEntitlementPlan(null);
+          return;
+        }
+        setEntitlementPlan(snap.data().plan === 'premium' ? 'premium' : 'free');
+      },
+      () => {
+        setEntitlementPlan(null);
+      }
+    );
+    return unsub;
+  }, [authReady, user?.uid]);
 
   // Subscribe to user's conferences
   useEffect(() => {
@@ -500,25 +534,8 @@ function DebatablyShell() {
         currentRoute={route}
         onNavigate={navigateTo}
         userDisplayName={userDisplayName}
-        onOpenAuth={openAuth}
-        onOpenSidebar={() => setSidebarOpen(true)}
-        onSignOut={() => {
-          signOutUser().catch((err) => {
-            console.error('[auth] Sign out failed:', err instanceof Error ? err.message : String(err));
-          });
-        }}
-      />
-
-      <AppSidebar
-        isOpen={sidebarOpen && Boolean(userDisplayName)}
-        onClose={() => setSidebarOpen(false)}
-        currentRoute={route}
-        onNavigate={navigateTo}
-        conferences={conferences}
-        activeConferenceId={activeConferenceId}
-        onSelectConference={(id) => setActiveConferenceId(id)}
-        onStartNewConference={() => (user ? setShowNewWizard(true) : openAuth('signup'))}
-        userDisplayName={userDisplayName}
+        isAdmin={isAdmin}
+        isPremium={isPremium}
         onOpenAuth={openAuth}
         onSignOut={() => {
           signOutUser().catch((err) => {
@@ -611,21 +628,49 @@ function DebatablyShell() {
               setInviteConfId(confId || null);
               navigateTo('invite');
             }}
+            isPremium={isPremium}
+            onRequireUpgrade={(feature) => setUpgradeModalFeature(feature)}
             onRequireAuth={() => openAuth('login')}
             onReturnHome={() => navigateTo('home')}
           />
         ) : route === 'portfolio' ? (
-          <PortfolioView
-            userUid={user?.uid ?? null}
-            userDisplayName={userDisplayName || 'Debater'}
-            onRequireAuth={() => openAuth('login')}
-            onReturnHome={() => navigateTo('home')}
-          />
+          isPremium ? (
+            <PortfolioView
+              userUid={user?.uid ?? null}
+              userDisplayName={userDisplayName || 'Debater'}
+              onRequireAuth={() => openAuth('login')}
+              onReturnHome={() => navigateTo('home')}
+            />
+          ) : (
+            <PremiumLockCard
+              featureName="Portfolio & Resume Tracker"
+              description="Track your MUN awards, verbal mentions, best position papers, appreciations, links, leads, growth trajectory chart, and export a polished PDF resume."
+              userUid={user?.uid ?? null}
+              userEmail={user?.email ?? null}
+              userDisplayName={userDisplayName}
+              onRequireAuth={() => openAuth('login')}
+              onReturnHome={() => navigateTo('home')}
+            />
+          )
         ) : route === 'resources' ? (
-          <ResourcesView onReturnHome={() => navigateTo('home')} />
+          isPremium ? (
+            <ResourcesView onReturnHome={() => navigateTo('home')} />
+          ) : (
+            <PremiumLockCard
+              featureName="Resources Library"
+              description="Access curated United Nations Digital Library links, passed UN resolutions, economic surveys, official reports, and live web resource search."
+              userUid={user?.uid ?? null}
+              userEmail={user?.email ?? null}
+              userDisplayName={userDisplayName}
+              onRequireAuth={() => openAuth('login')}
+              onReturnHome={() => navigateTo('home')}
+            />
+          )
         ) : route === 'analytics' ? (
           <AnalyticsView
             conferences={analyticsSummaries}
+            isPremium={isPremium}
+            onRequireUpgrade={(feature) => setUpgradeModalFeature(feature)}
             onGoToWorkspace={() => navigateTo('workspace')}
             onReturnHome={() => navigateTo('home')}
           />
@@ -633,6 +678,9 @@ function DebatablyShell() {
           <CommunityView
             userUid={user?.uid ?? null}
             userDisplayName={userDisplayName || 'Debater'}
+            userConferences={analyticsSummaries}
+            isPremium={isPremium}
+            onRequireUpgrade={(feature) => setUpgradeModalFeature(feature)}
             onRequireAuth={() => openAuth('login')}
             onReturnHome={() => navigateTo('home')}
           />
@@ -640,14 +688,34 @@ function DebatablyShell() {
           <DirectoryView
             userUid={user?.uid ?? null}
             userConferences={analyticsSummaries}
+            isPremium={isPremium}
+            onRequireUpgrade={(feature) => setUpgradeModalFeature(feature)}
             onRequireAuth={() => openAuth('login')}
             onReturnHome={() => navigateTo('home')}
           />
         ) : route === 'floor' ? (
-          <ForumView
-            userUid={user?.uid ?? null}
-            userDisplayName={userDisplayName || 'Debater'}
-            onRequireAuth={() => openAuth('login')}
+          isPremium ? (
+            <ForumView
+              userUid={user?.uid ?? null}
+              userDisplayName={userDisplayName || 'Debater'}
+              onRequireAuth={() => openAuth('login')}
+              onReturnHome={() => navigateTo('home')}
+            />
+          ) : (
+            <PremiumLockCard
+              featureName="The Floor Blog & Blocks"
+              description="Read and publish MUN guides, crisis notes, committee recaps, topic blocks, upvotes, and threaded peer discussions."
+              userUid={user?.uid ?? null}
+              userEmail={user?.email ?? null}
+              userDisplayName={userDisplayName}
+              onRequireAuth={() => openAuth('login')}
+              onReturnHome={() => navigateTo('home')}
+            />
+          )
+        ) : route === 'admin' ? (
+          <AdminConsoleView
+            isAdmin={isAdmin}
+            adminEmail={user?.email ?? null}
             onReturnHome={() => navigateTo('home')}
           />
         ) : route === 'feedback' ? (
@@ -722,6 +790,11 @@ function DebatablyShell() {
             <button type="button" onClick={() => setCookieSettingsOpen(true)} className="hover:underline underline-offset-4 transition-colors">
               Cookie preferences
             </button>
+            {isAdmin && (
+              <button type="button" onClick={() => navigateTo('admin')} className="font-bold text-[#2D72D2] hover:underline underline-offset-4 transition-colors">
+                Admin Console
+              </button>
+            )}
           </div>
         </div>
       </footer>
@@ -730,6 +803,16 @@ function DebatablyShell() {
         forceOpen={cookieSettingsOpen}
         onCloseForceOpen={() => setCookieSettingsOpen(false)}
         onOpenCookiePolicy={() => openLegalTab('cookies')}
+      />
+
+      <PremiumUpgradeModal
+        isOpen={Boolean(upgradeModalFeature)}
+        featureName={upgradeModalFeature}
+        userUid={user?.uid ?? null}
+        userEmail={user?.email ?? null}
+        userDisplayName={userDisplayName}
+        onClose={() => setUpgradeModalFeature(null)}
+        onRequireAuth={() => openAuth('login')}
       />
 
       <AuthModal

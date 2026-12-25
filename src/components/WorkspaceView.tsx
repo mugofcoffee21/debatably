@@ -16,6 +16,8 @@ import {
   Trash2,
   Download,
   BookOpen,
+  Crown,
+  Zap,
 } from 'lucide-react';
 import {
   collection,
@@ -102,6 +104,8 @@ interface WorkspaceViewProps {
   onStartNewConference: () => void;
   onRestoreConferences: (records: ConferenceBackupRecord[]) => Promise<number>;
   onOpenInvite: (conferenceId?: string) => void;
+  isPremium?: boolean;
+  onRequireUpgrade?: (featureName: string) => void;
   onRequireAuth: () => void;
   onReturnHome?: () => void;
 }
@@ -155,6 +159,8 @@ export function WorkspaceView({
   onStartNewConference,
   onRestoreConferences,
   onOpenInvite,
+  isPremium = false,
+  onRequireUpgrade,
   onRequireAuth,
   onReturnHome,
 }: WorkspaceViewProps) {
@@ -192,7 +198,8 @@ export function WorkspaceView({
   // OC task workspace state
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [newTaskNotes, setNewTaskNotes] = useState('');
-  const [newTaskCategory, setNewTaskCategory] = useState('Crisis Backroom');
+  const [newTaskCategory, setNewTaskCategory] = useState(isPremium ? 'Crisis Backroom' : 'Venue logistics');
+  const [crisisMode, setCrisisMode] = useState(false);
 
   // PDF Export Modal state
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -411,8 +418,12 @@ export function WorkspaceView({
       onRequireAuth();
       return;
     }
-    const textToSend = (customPrompt ?? chatInput).trim();
-    if (!textToSend || sending) return;
+    const rawPrompt = (customPrompt ?? chatInput).trim();
+    const isCrisisActive = isPremium && crisisMode;
+    const textToSend = isCrisisActive
+      ? `[CRISIS MODE ACTIVE] ${rawPrompt}`
+      : rawPrompt;
+    if (!rawPrompt || sending) return;
     if (!workspaceSubmitGuard.tryAcquire(`${activeConf.id}:${textToSend}`)) {
       setChatError('Please wait a moment before sending the same message again.');
       return;
@@ -1181,13 +1192,21 @@ export function WorkspaceView({
                         <select
                           aria-label="Task workspace category"
                           value={newTaskCategory}
-                          onChange={(e) => setNewTaskCategory(e.target.value)}
+                          onChange={(e) => {
+                            if (e.target.value === 'Crisis Backroom' && !isPremium) {
+                              onRequireUpgrade?.('Crisis Mode & Backroom Tools');
+                              return;
+                            }
+                            setNewTaskCategory(e.target.value);
+                          }}
                           className="sm:col-span-2 rounded-[12px] border border-[#D4CCE2] bg-white px-3 py-2 text-[15px]"
                         >
-                          <option value="Crisis Backroom">Crisis Backroom</option>
                           <option value="Venue logistics">Venue logistics</option>
                           <option value="Delegate Affairs">Delegate Affairs</option>
                           <option value="Dais Prep">Dais Prep</option>
+                          <option value="Crisis Backroom">
+                            {isPremium ? 'Crisis Backroom' : 'Crisis Backroom (Premium)'}
+                          </option>
                         </select>
                         <button
                           type="submit"
@@ -1303,6 +1322,26 @@ export function WorkspaceView({
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
+                      aria-pressed={isPremium && crisisMode}
+                      onClick={() => {
+                        if (!isPremium) {
+                          onRequireUpgrade?.('Crisis Mode & Backroom Tools');
+                          return;
+                        }
+                        setCrisisMode((prev) => !prev);
+                      }}
+                      className={`rounded-full border px-3.5 py-1.5 text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                        isPremium && crisisMode
+                          ? 'bg-[#882D54] border-[#882D54] text-white'
+                          : 'border-[#D4CCE2] bg-white text-[#181622] hover:bg-[#111018] hover:text-white'
+                      }`}
+                    >
+                      <Zap className={`w-3.5 h-3.5 ${isPremium && crisisMode ? 'text-[#FDE68A]' : 'text-[#E65B94]'}`} />
+                      <span>{isPremium && crisisMode ? 'Crisis Mode On' : 'Crisis Mode'}</span>
+                      {!isPremium && <Crown className="w-3 h-3 text-[#C98A1A]" />}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setSpeechPresetsOpen((prev) => !prev)}
                       aria-expanded={speechPresetsOpen}
                       className={`rounded-full border px-3.5 py-1.5 text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
@@ -1314,17 +1353,28 @@ export function WorkspaceView({
                       <BookOpen className="w-3.5 h-3.5" />
                       <span>Speech presets</span>
                     </button>
-                    {QUICK_DOCS[activeConf.role].map((q) => (
-                      <button
-                        key={q.label}
-                        type="button"
-                        disabled={sending}
-                        onClick={() => handleSendChat(q.prompt, q.docType)}
-                        className="rounded-full border border-[#D4CCE2] bg-white px-3.5 py-1.5 text-sm font-medium text-[#231F35] hover:border-[#2D72D2] hover:text-[#2D72D2] disabled:opacity-50 whitespace-nowrap"
-                      >
-                        {q.label}
-                      </button>
-                    ))}
+                    {QUICK_DOCS[activeConf.role].map((q) => {
+                      const isCrisisDoc = q.docType === 'Crisis Note';
+                      const locked = isCrisisDoc && !isPremium;
+                      return (
+                        <button
+                          key={q.label}
+                          type="button"
+                          disabled={sending}
+                          onClick={() => {
+                            if (locked) {
+                              onRequireUpgrade?.('Crisis Mode & Backroom Tools');
+                              return;
+                            }
+                            handleSendChat(q.prompt, q.docType);
+                          }}
+                          className="rounded-full border border-[#D4CCE2] bg-white px-3.5 py-1.5 text-sm font-medium text-[#231F35] hover:border-[#2D72D2] hover:text-[#2D72D2] disabled:opacity-50 whitespace-nowrap inline-flex items-center gap-1.5"
+                        >
+                          <span>{q.label}</span>
+                          {locked && <Crown className="w-3 h-3 text-[#C98A1A]" />}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
